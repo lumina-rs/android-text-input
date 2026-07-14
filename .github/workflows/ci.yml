@@ -1,0 +1,29 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  host-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: cargo test
+      - run: cargo clippy -- -D warnings
+
+  # The compile gate from docs/IMPLEMENTATION_PLAN.md. Ubuntu runners ship an
+  # Android SDK (ANDROID_HOME preinstalled) and a JDK, which is all build.rs
+  # needs; no NDK required because `check` never links.
+  android-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: rustup target add aarch64-linux-android
+      - run: cargo check --target aarch64-linux-android

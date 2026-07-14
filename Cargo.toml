@@ -1,0 +1,22 @@
+[package]
+name = "android-text-input"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.75"
+license = "MIT OR Apache-2.0"
+description = "Soft-keyboard text input for self-rendered Android apps: the editor side of the input-method framework, exposed as an event-shaped Rust API."
+keywords = ["android", "ime", "keyboard", "text-input", "soft-keyboard"]
+categories = ["os", "api-bindings"]
+
+[dependencies]
+log = "0.4"
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = "0.21"
+ndk-context = "0.1"
+
+[workspace]
+members = ["."]
+# The harness is Android-only (cdylib + android-activity); building it as part of
+# the host workspace would fail, so it is a standalone crate.
+exclude = ["harness"]

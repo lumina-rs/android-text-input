@@ -10,7 +10,12 @@
 > benchmark is Google's GameTextInput; the packaging benchmark is `android-activity`
 > (no Gradle, no AAR, one crate).
 
-Status: **PROPOSED — not started.**
+Status: **Phase 1 complete** (2026-07-14) — DEX pipeline + JNI round-trip verified
+on-device (Pixel 9 Pro). Decision from Phase 1: build-time `javac`+`d8` (SDK required
+to build); revisit if consumer friction shows up. Found along the way: 16 KB-page
+devices reject 4 KB-aligned ELF segments — consumers (and the harness) must link with
+`-Wl,-z,max-page-size=16384` until NDK r28+ is the norm (see `harness/README.md`).
+Next: Phase 2 (view attachment and keyboard visibility).
 Relationship to lumina: candidate for `ANDROID_SUPPORT_PLAN.md` Phase 4 (see CLAUDE.md).
 
 ---

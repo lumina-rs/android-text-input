@@ -1,0 +1,27 @@
+[package]
+name = "android-text-input-harness"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+# Standalone crate, not a workspace member: it is Android-only and would break
+# host-side `cargo test` at the root.
+[workspace]
+
+# Built with cargo-apk as a NativeActivity; see README.md.
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+android-text-input = { path = ".." }
+android-activity = { version = "0.6", features = ["native-activity"] }
+android_logger = "0.14"
+log = { version = "0.4", features = ["std"] }
+
+[package.metadata.android]
+package = "dev.androidtextinput.harness"
+apk_name = "text-input-harness"
+
+[package.metadata.android.sdk]
+min_sdk_version = 26
+target_sdk_version = 35
