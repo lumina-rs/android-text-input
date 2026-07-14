@@ -10,7 +10,7 @@
 
 use android_activity::input::{InputEvent, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use android_text_input::TextInputSession;
+use android_text_input::{EditorConfig, EditorState, TextInputSession};
 
 const TAG: &str = "TextInputHarness";
 
@@ -57,13 +57,16 @@ fn android_main(app: AndroidApp) {
             ),
     );
 
-    log::info!("harness starting (phase 2: tap to toggle the soft keyboard)");
+    log::info!("harness starting (phase 3: tap to toggle keyboard, type and watch events)");
     match android_text_input::self_test() {
         Ok(proof) => log::info!("self-test PASS: {proof}"),
         Err(e) => log::error!("self-test FAIL: {e}"),
     }
 
     let mut session: Option<TextInputSession> = None;
+    // The consumer-side mirror: state reproduced purely by applying events.
+    // Divergence from session.state() means the event protocol is broken.
+    let mut mirror = EditorState::default();
     let mut running = true;
     while running {
         app.poll_events(Some(std::time::Duration::from_secs(1)), |event| {
@@ -85,7 +88,7 @@ fn android_main(app: AndroidApp) {
                     InputEvent::MotionEvent(motion)
                         if motion.action() == MotionAction::Down =>
                     {
-                        toggle(&app, &mut session);
+                        toggle(&app, &mut session, &mut mirror);
                         InputStatus::Handled
                     }
                     _ => InputStatus::Unhandled,
@@ -96,23 +99,53 @@ fn android_main(app: AndroidApp) {
             },
             Err(e) => log::trace!("input events unavailable: {e}"),
         }
+
+        if let Some(live) = &session {
+            let mut saw_events = false;
+            for event in live.events() {
+                log::info!("InputEvent: {event:?}");
+                mirror.apply(&event);
+                saw_events = true;
+            }
+            if saw_events {
+                let state = live.state();
+                if state == mirror {
+                    log::info!(
+                        "state: {:?} sel={:?} compose={:?} (mirror in sync)",
+                        state.text,
+                        state.selection,
+                        state.compose_region
+                    );
+                } else {
+                    log::error!("MIRROR DIVERGED:\n  crate:  {state:?}\n  mirror: {mirror:?}");
+                }
+            }
+        }
     }
     log::info!("harness exiting");
 }
 
-fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>) {
+fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>, mirror: &mut EditorState) {
     match session.take() {
         Some(live) => {
-            log::info!("tap: ending session (keyboard down)");
+            log::info!("tap: ending session (keyboard down); final text: {:?}", live.state().text);
             live.end();
         }
         None => {
+            let initial = EditorState::default();
+            *mirror = initial.clone();
             // android-activity registers the Application with ndk-context, so
             // the activity must be passed explicitly (plain `begin()` returns
             // Error::NotAnActivity here).
             // SAFETY: activity_as_ptr() is a valid global ref to the activity
             // for the life of the app glue.
-            let begun = unsafe { TextInputSession::begin_with_activity(app.activity_as_ptr()) };
+            let begun = unsafe {
+                TextInputSession::begin_with_activity(
+                    app.activity_as_ptr(),
+                    EditorConfig::default(),
+                    initial,
+                )
+            };
             match begun {
                 Ok(new) => {
                     log::info!("tap: session begun (keyboard requested)");

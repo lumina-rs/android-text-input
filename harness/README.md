@@ -60,6 +60,19 @@ adb shell dumpsys input_method | grep mInputShown
 Driving it without touching the device: `adb shell input tap 480 1000`,
 `adb shell input keyevent KEYCODE_HOME`.
 
-Later phases add the `InputEvent` log stream, driven against the keyboard
-matrix in `../docs/IMPLEMENTATION_PLAN.md`. (Typing currently goes into a
-placeholder `BaseInputConnection`; nothing is logged for it until Phase 3.)
+With the keyboard up, **type**: every IME operation is logged twice — the raw
+InputConnection call at trace level and the resulting `InputEvent` at info —
+followed by the crate's state. The harness also mirrors state purely by
+applying events (`EditorState::apply`); `MIRROR DIVERGED` in the log means the
+event protocol is broken and is always a bug:
+
+```
+TextInputHarness: commitText("h", 1) → true
+TextInputHarness: InputEvent: Commit { region: 0..0, text: "h", cursor: 1 }
+TextInputHarness: state: "h" sel=1..1 compose=None (mirror in sync)
+```
+
+Autocorrect arrives as a `Batch`, backspace over committed text as
+`KeyEvent { key: Backspace, .. }`, emoji deletion as UTF-16-unit
+`deleteSurroundingText` translated to byte ranges. The keyboard matrix in
+`../docs/IMPLEMENTATION_PLAN.md` is driven from here.

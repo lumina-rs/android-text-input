@@ -21,6 +21,7 @@ static DEX_BYTES: &[u8] = include_bytes!(env!("ANDROID_TEXT_INPUT_DEX"));
 /// Binary names, as `ClassLoader.loadClass` wants them.
 const HELPER_CLASS_NAME: &str = "dev.androidtextinput.TextInputHelper";
 const VIEW_CLASS_NAME: &str = "dev.androidtextinput.TextInputView";
+const CONNECTION_CLASS_NAME: &str = "dev.androidtextinput.TextInputConnection";
 
 /// Global refs to the loaded shim classes, natives already registered.
 pub(crate) struct Shim {
@@ -120,32 +121,140 @@ pub(crate) fn shim(env: &mut JNIEnv, context: &JObject) -> Result<&'static Shim,
     let loader = dex_class_loader(env, context)?;
     let helper = load_class(env, &loader, HELPER_CLASS_NAME)?;
     let view = load_class(env, &loader, VIEW_CLASS_NAME)?;
+    let connection = load_class(env, &loader, CONNECTION_CLASS_NAME)?;
 
+    fn native(name: &str, sig: &str, fn_ptr: *mut std::ffi::c_void) -> NativeMethod {
+        NativeMethod {
+            name: name.into(),
+            sig: sig.into(),
+            fn_ptr,
+        }
+    }
+    use super::{input_connection as ic, main_thread, session};
     let helper_natives = [
-        NativeMethod {
-            name: "nativeEcho".into(),
-            sig: "(JLjava/lang/String;)J".into(),
-            fn_ptr: native_echo as *mut std::ffi::c_void,
-        },
-        NativeMethod {
-            name: "nativeRunTask".into(),
-            sig: "(J)V".into(),
-            fn_ptr: super::main_thread::native_run_task as *mut std::ffi::c_void,
-        },
+        native(
+            "nativeEcho",
+            "(JLjava/lang/String;)J",
+            native_echo as *mut _,
+        ),
+        native(
+            "nativeRunTask",
+            "(J)V",
+            main_thread::native_run_task as *mut _,
+        ),
     ];
-    let view_natives = [NativeMethod {
-        name: "nativeWindowFocusChanged".into(),
-        sig: "(Z)V".into(),
-        fn_ptr: super::session::native_window_focus_changed as *mut std::ffi::c_void,
-    }];
-    let r = env.register_native_methods(&helper, &helper_natives);
-    check(env, r)?;
-    let r = env.register_native_methods(&view, &view_natives);
-    check(env, r)?;
+    let view_natives = [
+        native(
+            "nativeWindowFocusChanged",
+            "(Z)V",
+            session::native_window_focus_changed as *mut _,
+        ),
+        native(
+            "nativeOnCreateInputConnection",
+            "(Landroid/view/inputmethod/EditorInfo;)V",
+            ic::native_on_create_input_connection as *mut _,
+        ),
+    ];
+    let connection_natives = [
+        native(
+            "nativeTextBeforeCursor",
+            "(I)Ljava/lang/String;",
+            ic::native_text_before_cursor as *mut _,
+        ),
+        native(
+            "nativeTextAfterCursor",
+            "(I)Ljava/lang/String;",
+            ic::native_text_after_cursor as *mut _,
+        ),
+        native(
+            "nativeSelectedText",
+            "()Ljava/lang/String;",
+            ic::native_selected_text as *mut _,
+        ),
+        native(
+            "nativeSurroundingText",
+            "(II)Ljava/lang/Object;",
+            ic::native_surrounding_text as *mut _,
+        ),
+        native(
+            "nativeCursorCapsMode",
+            "(I)I",
+            ic::native_cursor_caps_mode as *mut _,
+        ),
+        native(
+            "nativeCommitText",
+            "(Ljava/lang/String;I)Z",
+            ic::native_commit_text as *mut _,
+        ),
+        native(
+            "nativeSetComposingText",
+            "(Ljava/lang/String;I)Z",
+            ic::native_set_composing_text as *mut _,
+        ),
+        native(
+            "nativeSetComposingRegion",
+            "(II)Z",
+            ic::native_set_composing_region as *mut _,
+        ),
+        native(
+            "nativeFinishComposingText",
+            "()Z",
+            ic::native_finish_composing_text as *mut _,
+        ),
+        native(
+            "nativeDeleteSurroundingText",
+            "(II)Z",
+            ic::native_delete_surrounding_text as *mut _,
+        ),
+        native(
+            "nativeDeleteSurroundingTextInCodePoints",
+            "(II)Z",
+            ic::native_delete_surrounding_text_in_code_points as *mut _,
+        ),
+        native(
+            "nativeSetSelection",
+            "(II)Z",
+            ic::native_set_selection as *mut _,
+        ),
+        native(
+            "nativePerformEditorAction",
+            "(I)Z",
+            ic::native_perform_editor_action as *mut _,
+        ),
+        native(
+            "nativeSendKeyEvent",
+            "(II)Z",
+            ic::native_send_key_event as *mut _,
+        ),
+        native(
+            "nativeBeginBatchEdit",
+            "()Z",
+            ic::native_begin_batch_edit as *mut _,
+        ),
+        native(
+            "nativeEndBatchEdit",
+            "()Z",
+            ic::native_end_batch_edit as *mut _,
+        ),
+        native(
+            "nativeUnhandled",
+            "(Ljava/lang/String;)V",
+            ic::native_unhandled as *mut _,
+        ),
+    ];
+    for (class, natives) in [
+        (&helper, &helper_natives[..]),
+        (&view, &view_natives[..]),
+        (&connection, &connection_natives[..]),
+    ] {
+        let r = env.register_native_methods(class, natives);
+        check(env, r)?;
+    }
     trace!(
-        "registered natives: {} on {HELPER_CLASS_NAME}, {} on {VIEW_CLASS_NAME}",
+        "registered natives: {} helper, {} view, {} connection",
         helper_natives.len(),
-        view_natives.len()
+        view_natives.len(),
+        connection_natives.len()
     );
 
     let shim = Shim {

@@ -1,9 +1,7 @@
 package dev.androidtextinput;
 
 import android.content.Context;
-import android.text.InputType;
 import android.view.View;
-import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 
@@ -23,6 +21,9 @@ public final class TextInputView extends View {
     /** Registered from Rust. Called on the main thread. */
     private static native void nativeWindowFocusChanged(boolean hasWindowFocus);
 
+    /** Fills {@code outAttrs} (input type, IME action, initial selection) from Rust. */
+    private static native void nativeOnCreateInputConnection(EditorInfo outAttrs);
+
     @Override
     public void onWindowFocusChanged(boolean hasWindowFocus) {
         super.onWindowFocusChanged(hasWindowFocus);
@@ -39,11 +40,7 @@ public final class TextInputView extends View {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        // Phase 2 scaffolding: a framework dummy connection so the keyboard has
-        // something to bind to. Phase 3 replaces this with the native-backed
-        // InputConnection that reads EditorState from Rust.
-        outAttrs.inputType = InputType.TYPE_CLASS_TEXT;
-        outAttrs.imeOptions = EditorInfo.IME_ACTION_DONE | EditorInfo.IME_FLAG_NO_FULLSCREEN;
-        return new BaseInputConnection(this, true);
+        nativeOnCreateInputConnection(outAttrs);
+        return new TextInputConnection();
     }
 }

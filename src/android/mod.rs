@@ -5,6 +5,7 @@
 //! failures on the callback path log and continue, they never abort.
 
 mod dex;
+mod input_connection;
 mod main_thread;
 mod session;
 

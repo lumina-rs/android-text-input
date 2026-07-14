@@ -10,9 +10,11 @@
 > benchmark is Google's GameTextInput; the packaging benchmark is `android-activity`
 > (no Gradle, no AAR, one crate).
 
-Status: **Phase 2 complete** (2026-07-14) — keyboard show/hide/restore-after-
-backgrounding verified on-device (Pixel 9 Pro), driven via adb (`input tap`,
-`dumpsys input_method`). Next: Phase 3 (InputConnection core).
+Status: **Phase 3 complete** (2026-07-14) — full InputConnection core, 52 host
+unit tests, English matrix essentials verified on-device with Gboard (typing,
+autocorrect batch, sentence caps, glide typing, emoji commit + UTF-16 backspace,
+editor action), all with the consumer mirror in sync. Next: Phase 4
+(composition/CJK + the full keyboard matrix).
 
 Decisions and findings so far (details in `harness/README.md` and code docs):
 
@@ -240,6 +242,14 @@ Android version tested.
 - Event delivery: pull-based `events()` iterator vs a callback the consumer registers.
   Pull matches frame-driven engines; callback suits others. Start pull-based; revisit
   against the second real consumer.
-- Whether `Batch` nests (IMEs shouldn't, the API allows it) — flatten or preserve.
+- **SETTLED (Phase 3): event vocabulary carries explicit ranges.** The sketch's
+  `Compose { text, cursor }` / `Commit { text }` could not express
+  `setComposingRegion` or non-default `newCursorPosition` deterministically. Events
+  now carry the pre-edit byte `region` they replace and the post-edit `cursor`;
+  `ComposeRegion` is its own variant. `EditorState::apply` (public) implements the
+  application rules, so consumers mirror mechanically — the harness asserts
+  crate-state == mirror on device, and every host test asserts it too.
+- **SETTLED (Phase 3): `Batch` never nests** — nested `beginBatchEdit` flattens into
+  one group; a batch containing a single event unwraps to just that event.
 - Minimum supported API level (GameTextInput requires 24; `InMemoryDexClassLoader`
   requires 26 — probable floor unless a fallback loader is worth it).
