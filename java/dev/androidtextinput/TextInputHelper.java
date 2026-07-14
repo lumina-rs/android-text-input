@@ -1,16 +1,37 @@
 package dev.androidtextinput;
 
+import android.os.Handler;
+import android.os.Looper;
+
 /**
  * Marshaling shim for the android-text-input crate. Holds no buffer and no logic —
  * every decision lives in Rust where it can be unit-tested from {@code cargo test}.
  *
- * <p>Phase 1 scope: prove the embedded-DEX pipeline. Rust loads this class via
- * {@code InMemoryDexClassLoader}, registers {@link #nativeEcho} with
- * {@code RegisterNatives}, then calls {@link #roundTrip}, which bounces back into
- * Rust — one call exercising Rust→Java→Rust→Java→Rust.
+ * <p>Two duties: the DEX/JNI self-test round-trip ({@link #roundTrip}), and the
+ * main-thread trampoline ({@link #postTask}) that lets Rust run closures on the
+ * Android main looper without any logic living here.
  */
 public final class TextInputHelper {
+    private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
+
     private TextInputHelper() {}
+
+    /** Registered from Rust. Consumes the boxed closure identified by {@code token}. */
+    private static native void nativeRunTask(long token);
+
+    /**
+     * Runs the Rust closure identified by {@code token} on the main thread after
+     * {@code delayMillis}. The token is a {@code Box} raw pointer; Rust reclaims it
+     * exactly once, inside {@link #nativeRunTask}.
+     */
+    public static void postTask(final long token, long delayMillis) {
+        MAIN_HANDLER.postDelayed(new Runnable() {
+            @Override
+            public void run() {
+                nativeRunTask(token);
+            }
+        }, delayMillis);
+    }
 
     /** Implemented in Rust; registered via RegisterNatives before first use. */
     private static native long nativeEcho(long value, String note);

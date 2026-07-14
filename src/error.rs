@@ -21,6 +21,14 @@ pub enum Error {
     NoAndroidContext,
     /// A JNI operation failed. The payload is diagnostic detail.
     Jni(String),
+    /// A text-input session is already active; end it before beginning another.
+    SessionActive,
+    /// The Context registered with `ndk-context` is not an `Activity`, so the
+    /// crate has no window to attach its input view to. Notably,
+    /// `android-activity` registers the `Application`; consumers using it must
+    /// pass `AndroidApp::activity_as_ptr()` to
+    /// `TextInputSession::begin_with_activity` instead of `begin`.
+    NotAnActivity,
     /// The Java side threw an exception; the payload is its `toString()`.
     JavaException(String),
 }
@@ -32,6 +40,14 @@ impl fmt::Display for Error {
                 write!(f, "no Android context registered with ndk-context")
             }
             Error::Jni(detail) => write!(f, "JNI operation failed: {detail}"),
+            Error::SessionActive => {
+                write!(f, "a text-input session is already active")
+            }
+            Error::NotAnActivity => write!(
+                f,
+                "the ndk-context Context is not an Activity; pass the activity \
+                 explicitly via TextInputSession::begin_with_activity"
+            ),
             Error::JavaException(detail) => write!(f, "Java exception: {detail}"),
         }
     }

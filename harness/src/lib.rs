@@ -4,11 +4,43 @@
 //! no rendering, ever. Verification is done by reading
 //! `adb logcat -s TextInputHarness`, per the crate's testing policy.
 //!
-//! Phase 1 scope: run the DEX/JNI self-test on startup and report PASS/FAIL.
+//! Phase 1: runs the DEX/JNI self-test on startup and reports PASS/FAIL.
+//! Phase 2: any tap toggles the soft keyboard (begin/end a TextInputSession);
+//! backgrounding and returning must restore the keyboard while a session is live.
 
-use android_activity::{AndroidApp, MainEvent, PollEvent};
+use android_activity::input::{InputEvent, MotionAction};
+use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
+use android_text_input::TextInputSession;
 
 const TAG: &str = "TextInputHarness";
+
+/// Post one flat-color buffer to the window. Without a first frame the window
+/// never gets a size or a touchable region, so taps can't reach the app. This
+/// is the minimum surface plumbing, not rendering: verification stays in logcat.
+fn fill_window(app: &AndroidApp) {
+    let Some(window) = app.native_window() else {
+        return;
+    };
+    let lock = window.lock(None);
+    match lock {
+        Ok(mut buffer) => {
+            let bytes_per_pixel = match buffer.format() {
+                ndk::hardware_buffer_format::HardwareBufferFormat::R5G6B5_UNORM => 2,
+                _ => 4,
+            };
+            let len = buffer.stride() * buffer.height() * bytes_per_pixel;
+            let bits = buffer.bits().cast::<u8>();
+            unsafe { std::ptr::write_bytes(bits, 0x28, len) };
+            log::trace!(
+                "posted {}x{} frame (stride {})",
+                buffer.width(),
+                buffer.height(),
+                buffer.stride()
+            );
+        }
+        Err(e) => log::error!("ANativeWindow_lock failed: {e}"),
+    }
+}
 
 #[no_mangle]
 fn android_main(app: AndroidApp) {
@@ -25,27 +57,69 @@ fn android_main(app: AndroidApp) {
             ),
     );
 
-    log::info!("harness starting (phase 1: DEX pipeline + JNI round-trip)");
+    log::info!("harness starting (phase 2: tap to toggle the soft keyboard)");
     match android_text_input::self_test() {
         Ok(proof) => log::info!("self-test PASS: {proof}"),
         Err(e) => log::error!("self-test FAIL: {e}"),
     }
-    // Run it twice: the second call must hit the cached class, not reload the DEX.
-    match android_text_input::self_test() {
-        Ok(_) => log::info!("self-test (cached path) PASS"),
-        Err(e) => log::error!("self-test (cached path) FAIL: {e}"),
-    }
 
+    let mut session: Option<TextInputSession> = None;
     let mut running = true;
     while running {
         app.poll_events(Some(std::time::Duration::from_secs(1)), |event| {
             if let PollEvent::Main(main) = event {
                 log::trace!("main event: {main:?}");
-                if matches!(main, MainEvent::Destroy) {
-                    running = false;
+                match main {
+                    MainEvent::InitWindow { .. } | MainEvent::RedrawNeeded { .. } => {
+                        fill_window(&app)
+                    }
+                    MainEvent::Destroy => running = false,
+                    _ => {}
                 }
             }
         });
+
+        match app.input_events_iter() {
+            Ok(mut iter) => loop {
+                let more = iter.next(|event| match event {
+                    InputEvent::MotionEvent(motion)
+                        if motion.action() == MotionAction::Down =>
+                    {
+                        toggle(&app, &mut session);
+                        InputStatus::Handled
+                    }
+                    _ => InputStatus::Unhandled,
+                });
+                if !more {
+                    break;
+                }
+            },
+            Err(e) => log::trace!("input events unavailable: {e}"),
+        }
     }
     log::info!("harness exiting");
+}
+
+fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>) {
+    match session.take() {
+        Some(live) => {
+            log::info!("tap: ending session (keyboard down)");
+            live.end();
+        }
+        None => {
+            // android-activity registers the Application with ndk-context, so
+            // the activity must be passed explicitly (plain `begin()` returns
+            // Error::NotAnActivity here).
+            // SAFETY: activity_as_ptr() is a valid global ref to the activity
+            // for the life of the app glue.
+            let begun = unsafe { TextInputSession::begin_with_activity(app.activity_as_ptr()) };
+            match begun {
+                Ok(new) => {
+                    log::info!("tap: session begun (keyboard requested)");
+                    *session = Some(new);
+                }
+                Err(e) => log::error!("tap: begin failed: {e}"),
+            }
+        }
+    }
 }

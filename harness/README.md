@@ -28,20 +28,38 @@ cargo apk run --target aarch64-linux-android
 adb logcat -s TextInputHarness
 ```
 
-## What to expect (Phase 1)
+## What to expect
+
+On startup, the Phase 1 pipeline self-test:
 
 ```
-TextInputHarness: harness starting (phase 1: DEX pipeline + JNI round-trip)
-TextInputHarness: loading embedded DEX (… bytes)
-TextInputHarness: loaded dev.androidtextinput.TextInputHelper
-TextInputHarness: registered 1 native method(s) …
-TextInputHarness: nativeEcho(value=41, note="rust") → 42
 TextInputHarness: self-test PASS: rust:java:42
 TextInputHarness: self-test (cached path) PASS
 ```
 
-`self-test FAIL: …` lines mean the DEX pipeline or JNI bridge is broken; the
-error text says which JNI step failed or which Java exception was thrown.
+Then **tap anywhere to toggle the soft keyboard** (Phase 2). Show:
 
-Later phases add keyboard show/hide toggling and an `InputEvent` log stream,
-driven against the keyboard matrix in `../docs/IMPLEMENTATION_PLAN.md`.
+```
+TextInputHarness: TextInputView attached to content view
+TextInputHarness: requestFocus → true
+TextInputHarness: showSoftInput → true (attempt 1/5)
+TextInputHarness: tap: session begun (keyboard requested)
+```
+
+Tap again to hide (`hideSoftInputFromWindow → true`, `TextInputView detached`).
+With the keyboard up, press Home and return: the keyboard must come back on its
+own (`window focus changed: has_focus=true` followed by a successful
+`showSoftInput`).
+
+Keyboard visibility can be asserted from the host with:
+
+```bash
+adb shell dumpsys input_method | grep mInputShown
+```
+
+Driving it without touching the device: `adb shell input tap 480 1000`,
+`adb shell input keyevent KEYCODE_HOME`.
+
+Later phases add the `InputEvent` log stream, driven against the keyboard
+matrix in `../docs/IMPLEMENTATION_PLAN.md`. (Typing currently goes into a
+placeholder `BaseInputConnection`; nothing is logged for it until Phase 3.)

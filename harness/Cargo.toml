@@ -17,6 +17,7 @@ android-text-input = { path = ".." }
 android-activity = { version = "0.6", features = ["native-activity"] }
 android_logger = "0.14"
 log = { version = "0.4", features = ["std"] }
+ndk = "0.9"
 
 [package.metadata.android]
 package = "dev.androidtextinput.harness"

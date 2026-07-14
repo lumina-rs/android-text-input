@@ -1,8 +1,10 @@
-//! Embedded-DEX loading and the Phase 1 JNI round-trip.
+//! Embedded-DEX loading, native-method registration, and the JNI plumbing shared
+//! by the rest of the bridge.
 //!
 //! The Java shim compiled by build.rs is embedded as bytes, loaded once per
 //! process through `InMemoryDexClassLoader` (parented to the activity's class
-//! loader), and its native methods are bound with `RegisterNatives`.
+//! loader), and every `native` method on the shim classes is bound here with
+//! `RegisterNatives`.
 
 use std::sync::OnceLock;
 
@@ -16,20 +18,42 @@ use crate::Error;
 /// Output of build.rs: `java/` compiled by javac and dexed by d8.
 static DEX_BYTES: &[u8] = include_bytes!(env!("ANDROID_TEXT_INPUT_DEX"));
 
-/// Binary name of the shim class, as `ClassLoader.loadClass` wants it.
+/// Binary names, as `ClassLoader.loadClass` wants them.
 const HELPER_CLASS_NAME: &str = "dev.androidtextinput.TextInputHelper";
+const VIEW_CLASS_NAME: &str = "dev.androidtextinput.TextInputView";
 
-/// Global ref to the loaded `TextInputHelper` class, natives already registered.
-static HELPER_CLASS: OnceLock<GlobalRef> = OnceLock::new();
+/// Global refs to the loaded shim classes, natives already registered.
+pub(crate) struct Shim {
+    pub helper: GlobalRef,
+    pub view: GlobalRef,
+}
+
+static SHIM: OnceLock<Shim> = OnceLock::new();
 
 /// The JavaVM and activity context published by the app glue via `ndk-context`.
-struct AndroidHandles {
-    vm: JavaVM,
+pub(crate) struct AndroidHandles {
+    pub vm: JavaVM,
     /// Raw activity/context jobject; only ever used from an attached thread.
     context: *mut std::ffi::c_void,
 }
 
-fn android_handles() -> Result<AndroidHandles, Error> {
+impl AndroidHandles {
+    /// Non-owning wrapper for the registered Context jobject. Depending on the
+    /// glue this is an `Activity` (NativeActivity, custom glue) or the
+    /// `Application` (android-activity); callers that need an `Activity`
+    /// specifically must check with `is_instance_of`.
+    ///
+    /// SAFETY (upheld internally): ndk-context's contract is that `context()` is
+    /// a valid global-ref jobject live for the process; we never delete it.
+    pub fn context_object(&self) -> JObject<'static> {
+        #[allow(unsafe_code)]
+        unsafe {
+            JObject::from_raw(self.context.cast())
+        }
+    }
+}
+
+pub(crate) fn android_handles() -> Result<AndroidHandles, Error> {
     // ndk-context panics when no glue has registered a context; contain that.
     let ctx = std::panic::catch_unwind(ndk_context::android_context)
         .map_err(|_| Error::NoAndroidContext)?;
@@ -39,13 +63,13 @@ fn android_handles() -> Result<AndroidHandles, Error> {
     Ok(AndroidHandles { vm, context: ctx.context() })
 }
 
-fn jni_err(e: jni::errors::Error) -> Error {
+pub(crate) fn jni_err(e: jni::errors::Error) -> Error {
     Error::Jni(e.to_string())
 }
 
 /// Converts a failed JNI call into [`Error`], capturing and clearing any pending
 /// Java exception so later calls on this thread are legal.
-fn check<T>(env: &mut JNIEnv, result: jni::errors::Result<T>) -> Result<T, Error> {
+pub(crate) fn check<T>(env: &mut JNIEnv, result: jni::errors::Result<T>) -> Result<T, Error> {
     match result {
         Ok(v) => Ok(v),
         Err(jni::errors::Error::JavaException) => {
@@ -75,38 +99,68 @@ fn describe_exception(env: &mut JNIEnv) -> String {
     described.unwrap_or_else(|| "unknown (toString failed)".into())
 }
 
-/// Returns the shim class, loading the embedded DEX and registering natives on
-/// first use. Idempotent and safe to race: `RegisterNatives` re-registration is
-/// harmless, and `OnceLock` keeps a single winner.
-fn helper_class(env: &mut JNIEnv, context: &JObject) -> Result<&'static GlobalRef, Error> {
-    if let Some(class) = HELPER_CLASS.get() {
-        return Ok(class);
+/// Non-owning `JClass` view of a class held in a `GlobalRef`, for call sites.
+pub(crate) fn class_of(global: &GlobalRef) -> JClass<'_> {
+    // SAFETY: the GlobalRef keeps the class alive for the wrapper's lifetime;
+    // JClass does not delete the reference on drop.
+    #[allow(unsafe_code)]
+    unsafe {
+        JClass::from_raw(global.as_obj().as_raw())
     }
-    let class = load_helper_class(env, context)?;
-
-    let natives = [NativeMethod {
-        name: "nativeEcho".into(),
-        sig: "(JLjava/lang/String;)J".into(),
-        fn_ptr: native_echo as *mut std::ffi::c_void,
-    }];
-    let registered = env.register_native_methods(&class, &natives);
-    check(env, registered)?;
-    trace!("registered {} native method(s) on {HELPER_CLASS_NAME}", natives.len());
-
-    let global = env.new_global_ref(&class).map_err(jni_err)?;
-    let _ = HELPER_CLASS.set(global);
-    Ok(HELPER_CLASS.get().expect("just set"))
 }
 
-/// `InMemoryDexClassLoader(ByteBuffer.wrap(dex), activityClassLoader).loadClass(...)`.
+/// Returns the shim classes, loading the embedded DEX and registering natives on
+/// first use. Idempotent and safe to race: `RegisterNatives` re-registration is
+/// harmless, and `OnceLock` keeps a single winner.
+pub(crate) fn shim(env: &mut JNIEnv, context: &JObject) -> Result<&'static Shim, Error> {
+    if let Some(shim) = SHIM.get() {
+        return Ok(shim);
+    }
+
+    let loader = dex_class_loader(env, context)?;
+    let helper = load_class(env, &loader, HELPER_CLASS_NAME)?;
+    let view = load_class(env, &loader, VIEW_CLASS_NAME)?;
+
+    let helper_natives = [
+        NativeMethod {
+            name: "nativeEcho".into(),
+            sig: "(JLjava/lang/String;)J".into(),
+            fn_ptr: native_echo as *mut std::ffi::c_void,
+        },
+        NativeMethod {
+            name: "nativeRunTask".into(),
+            sig: "(J)V".into(),
+            fn_ptr: super::main_thread::native_run_task as *mut std::ffi::c_void,
+        },
+    ];
+    let view_natives = [NativeMethod {
+        name: "nativeWindowFocusChanged".into(),
+        sig: "(Z)V".into(),
+        fn_ptr: super::session::native_window_focus_changed as *mut std::ffi::c_void,
+    }];
+    let r = env.register_native_methods(&helper, &helper_natives);
+    check(env, r)?;
+    let r = env.register_native_methods(&view, &view_natives);
+    check(env, r)?;
+    trace!(
+        "registered natives: {} on {HELPER_CLASS_NAME}, {} on {VIEW_CLASS_NAME}",
+        helper_natives.len(),
+        view_natives.len()
+    );
+
+    let shim = Shim {
+        helper: env.new_global_ref(&helper).map_err(jni_err)?,
+        view: env.new_global_ref(&view).map_err(jni_err)?,
+    };
+    let _ = SHIM.set(shim);
+    Ok(SHIM.get().expect("just set"))
+}
+
+/// `new InMemoryDexClassLoader(ByteBuffer.wrap(dex), activityClassLoader)`.
 ///
 /// Parenting to the activity's class loader keeps the shim in the same loader
-/// hierarchy as the app, which is what lets it see framework classes and lets
-/// `findClass` during native callbacks resolve it later if ever needed.
-fn load_helper_class<'l>(
-    env: &mut JNIEnv<'l>,
-    context: &JObject,
-) -> Result<JClass<'l>, Error> {
+/// hierarchy as the app, so it resolves framework classes normally.
+fn dex_class_loader<'l>(env: &mut JNIEnv<'l>, context: &JObject) -> Result<JObject<'l>, Error> {
     trace!("loading embedded DEX ({} bytes)", DEX_BYTES.len());
 
     // Copy the DEX into a Java heap buffer. A direct ByteBuffer over the static
@@ -131,26 +185,30 @@ fn load_helper_class<'l>(
         check(env, r)?.l().map_err(jni_err)?
     };
 
-    let dex_loader = {
-        let r = env.new_object(
-            "dalvik/system/InMemoryDexClassLoader",
-            "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
-            &[JValue::Object(&dex_buffer), JValue::Object(&parent_loader)],
-        );
-        check(env, r)?
-    };
+    let r = env.new_object(
+        "dalvik/system/InMemoryDexClassLoader",
+        "(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V",
+        &[JValue::Object(&dex_buffer), JValue::Object(&parent_loader)],
+    );
+    check(env, r)
+}
 
-    let class_name = env.new_string(HELPER_CLASS_NAME).map_err(jni_err)?;
+fn load_class<'l>(
+    env: &mut JNIEnv<'l>,
+    loader: &JObject,
+    name: &str,
+) -> Result<JClass<'l>, Error> {
+    let class_name = env.new_string(name).map_err(jni_err)?;
     let class = {
         let r = env.call_method(
-            &dex_loader,
+            loader,
             "loadClass",
             "(Ljava/lang/String;)Ljava/lang/Class;",
             &[JValue::Object(&class_name)],
         );
         check(env, r)?.l().map_err(jni_err)?
     };
-    trace!("loaded {HELPER_CLASS_NAME}");
+    trace!("loaded {name}");
     Ok(JClass::from(class))
 }
 
@@ -182,22 +240,15 @@ extern "system" fn native_echo(
 pub fn self_test() -> Result<String, Error> {
     let handles = android_handles()?;
     let mut env = handles.vm.attach_current_thread().map_err(jni_err)?;
+    let context = handles.context_object();
 
-    // SAFETY: ndk-context's contract is that `context()` is a valid global-ref
-    // jobject for the activity/context, live for the process. We wrap it without
-    // taking ownership and never delete it.
-    let context = unsafe { JObject::from_raw(handles.context.cast()) };
-
-    let class = helper_class(&mut env, &context)?;
-    // Non-owning view of the class global ref for this call.
-    // SAFETY: the GlobalRef in HELPER_CLASS keeps the class alive; JClass/JObject
-    // wrappers do not delete references on drop.
-    let class_local: JClass = unsafe { JClass::from_raw(class.as_obj().as_raw()) };
+    let shim = shim(&mut env, &context)?;
+    let helper = class_of(&shim.helper);
 
     let note = env.new_string("rust").map_err(jni_err)?;
     let result = {
         let r = env.call_static_method(
-            &class_local,
+            &helper,
             "roundTrip",
             "(JLjava/lang/String;)Ljava/lang/String;",
             &[JValue::Long(41), JValue::Object(&note)],

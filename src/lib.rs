@@ -27,4 +27,4 @@ pub use error::Error;
 mod android;
 
 #[cfg(target_os = "android")]
-pub use android::self_test;
+pub use android::{self_test, TextInputSession};

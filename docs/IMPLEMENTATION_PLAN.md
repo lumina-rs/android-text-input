@@ -10,12 +10,23 @@
 > benchmark is Google's GameTextInput; the packaging benchmark is `android-activity`
 > (no Gradle, no AAR, one crate).
 
-Status: **Phase 1 complete** (2026-07-14) — DEX pipeline + JNI round-trip verified
-on-device (Pixel 9 Pro). Decision from Phase 1: build-time `javac`+`d8` (SDK required
-to build); revisit if consumer friction shows up. Found along the way: 16 KB-page
-devices reject 4 KB-aligned ELF segments — consumers (and the harness) must link with
-`-Wl,-z,max-page-size=16384` until NDK r28+ is the norm (see `harness/README.md`).
-Next: Phase 2 (view attachment and keyboard visibility).
+Status: **Phase 2 complete** (2026-07-14) — keyboard show/hide/restore-after-
+backgrounding verified on-device (Pixel 9 Pro), driven via adb (`input tap`,
+`dumpsys input_method`). Next: Phase 3 (InputConnection core).
+
+Decisions and findings so far (details in `harness/README.md` and code docs):
+
+- Phase 1: build-time `javac`+`d8` (SDK required to build); revisit if consumer
+  friction shows up. 16 KB-page devices reject 4 KB-aligned ELF segments — consumers
+  (and the harness) must link with `-Wl,-z,max-page-size=16384` until NDK r28+.
+- Phase 2: `android-activity` registers the **Application**, not the Activity, with
+  `ndk-context` — so "activity handle via ndk-context" only holds for
+  NativeActivity-style glue. API grew `begin_with_activity(jobject)` for
+  android-activity/winit consumers (`AndroidApp::activity_as_ptr()`); after begin the
+  activity is always re-derived from `view.getContext()`, never cached. Main-thread
+  hops use a generic trampoline (`postTask`/`nativeRunTask`) so all logic stays in
+  Rust. The view's `onCreateInputConnection` currently returns a placeholder
+  `BaseInputConnection` — replaced in Phase 3.
 Relationship to lumina: candidate for `ANDROID_SUPPORT_PLAN.md` Phase 4 (see CLAUDE.md).
 
 ---
