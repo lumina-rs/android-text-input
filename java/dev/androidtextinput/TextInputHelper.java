@@ -21,8 +21,8 @@ public final class TextInputHelper {
 
     /**
      * Runs the Rust closure identified by {@code token} on the main thread after
-     * {@code delayMillis}. The token is a {@code Box} raw pointer; Rust reclaims it
-     * exactly once, inside {@link #nativeRunTask}.
+     * {@code delayMillis}. The token is an ID into a Rust-side registry; a
+     * duplicate or stale callback is a harmless lookup miss over there.
      */
     public static void postTask(final long token, long delayMillis) {
         MAIN_HANDLER.postDelayed(new Runnable() {

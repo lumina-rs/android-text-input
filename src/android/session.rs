@@ -250,9 +250,8 @@ fn begin_on_main(
 
     let shim = shim(env, activity)?;
     let view = {
-        let class = class_of(&shim.view);
         let r = env.new_object(
-            &class,
+            class_of(&shim.view),
             "(Landroid/content/Context;)V",
             &[JValue::Object(activity)],
         );

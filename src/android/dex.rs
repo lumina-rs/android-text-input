@@ -101,13 +101,8 @@ fn describe_exception(env: &mut JNIEnv) -> String {
 }
 
 /// Non-owning `JClass` view of a class held in a `GlobalRef`, for call sites.
-pub(crate) fn class_of(global: &GlobalRef) -> JClass<'_> {
-    // SAFETY: the GlobalRef keeps the class alive for the wrapper's lifetime;
-    // JClass does not delete the reference on drop.
-    #[allow(unsafe_code)]
-    unsafe {
-        JClass::from_raw(global.as_obj().as_raw())
-    }
+pub(crate) fn class_of(global: &GlobalRef) -> &JClass<'static> {
+    global.as_obj().into()
 }
 
 /// Returns the shim classes, loading the embedded DEX and registering natives on
@@ -367,7 +362,7 @@ pub fn self_test() -> Result<String, Error> {
     let note = env.new_string("rust").map_err(jni_err)?;
     let result = {
         let r = env.call_static_method(
-            &helper,
+            helper,
             "roundTrip",
             "(JLjava/lang/String;)Ljava/lang/String;",
             &[JValue::Long(41), JValue::Object(&note)],

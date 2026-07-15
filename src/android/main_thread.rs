@@ -1,15 +1,22 @@
 //! Main-thread dispatch: run Rust closures on the Android main looper.
 //!
 //! UI-thread discipline (see CLAUDE.md): view attachment, focus, and IMM calls
-//! must run on the main thread, but `begin`/`end` may be called from any thread.
-//! Rather than putting the main-thread work in Java, `TextInputHelper.postTask`
-//! posts an opaque token to the main `Handler` and calls back into
-//! [`native_run_task`], which reclaims and runs the boxed Rust closure — so the
-//! logic stays in Rust and Java stays marshaling-only.
+//! must run on the main thread, but `begin`/`end`/`set_state` may be called
+//! from any thread. Rather than putting the main-thread work in Java,
+//! `TextInputHelper.postTask` posts an opaque token to the main `Handler` and
+//! calls back into [`native_run_task`] — so the logic stays in Rust and Java
+//! stays marshaling-only.
+//!
+//! Tokens are registry IDs, not pointers: the closure lives in a
+//! `Mutex<HashMap>` until its callback claims it with a remove. A duplicate or
+//! stale callback is a logged lookup miss instead of undefined behavior, which
+//! keeps this module free of `unsafe`.
 
-use std::sync::mpsc;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{mpsc, Mutex, OnceLock};
 
-use jni::objects::{JClass, JValue};
+use jni::objects::JClass;
 use jni::sys::jlong;
 use jni::JNIEnv;
 use log::{error, trace};
@@ -22,17 +29,29 @@ use super::dex::{android_handles, check, class_of, jni_err, shim};
 /// thread; must not panic (the callback path aborts on unwind).
 pub(crate) type Task = Box<dyn FnOnce(&mut JNIEnv) + Send + 'static>;
 
-/// Bound to `TextInputHelper.nativeRunTask`. Reclaims the boxed closure exactly
-/// once and runs it on the main thread.
+/// Tasks awaiting their main-thread callback, keyed by the token passed
+/// through Java.
+static PENDING_TASKS: OnceLock<Mutex<HashMap<i64, Task>>> = OnceLock::new();
+static NEXT_TOKEN: AtomicI64 = AtomicI64::new(1);
+
+fn pending_tasks() -> &'static Mutex<HashMap<i64, Task>> {
+    PENDING_TASKS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn take_task(token: i64) -> Option<Task> {
+    pending_tasks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&token)
+}
+
+/// Bound to `TextInputHelper.nativeRunTask`. Claims the closure registered
+/// under `token` and runs it on the main thread.
 pub(crate) extern "system" fn native_run_task(mut env: JNIEnv, _class: JClass, token: jlong) {
-    if token == 0 {
-        error!("nativeRunTask: null token");
+    let Some(task) = take_task(token) else {
+        error!("nativeRunTask: no task registered for token {token} (duplicate or stale callback)");
         return;
-    }
-    // SAFETY: the token is a Box<Task> pointer minted by `post_task` and posted
-    // exactly once; the Handler runs each posted Runnable exactly once.
-    #[allow(unsafe_code)]
-    let task = unsafe { Box::from_raw(token as *mut Task) };
+    };
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
         task(&mut env);
     }));
@@ -48,23 +67,25 @@ pub(crate) fn post_task(env: &mut JNIEnv, task: Task, delay_millis: i64) -> Resu
     // class loading) is all the shim lookup needs.
     let context = android_handles()?.context_object();
     let helper = shim(env, &context)?.helper.clone();
-    let token = Box::into_raw(Box::new(task)) as jlong;
+
+    let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
+    pending_tasks()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(token, task);
+
     let posted = {
-        let helper = class_of(&helper);
         let r = env.call_static_method(
-            &helper,
+            class_of(&helper),
             "postTask",
             "(JJ)V",
-            &[JValue::Long(token), JValue::Long(delay_millis)],
+            &[token.into(), delay_millis.into()],
         );
         check(env, r)
     };
     if let Err(e) = posted {
-        // The Runnable was never queued; reclaim the box instead of leaking it.
-        // SAFETY: on error the token never crossed into Java, so this is the
-        // unique owner.
-        #[allow(unsafe_code)]
-        drop(unsafe { Box::from_raw(token as *mut Task) });
+        // The Runnable was never queued; the callback will never claim it.
+        let _ = take_task(token);
         return Err(e);
     }
     Ok(())
