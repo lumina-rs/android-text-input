@@ -100,6 +100,17 @@ impl Editor {
         (sel_start, sel_end, cand_start, cand_end)
     }
 
+    /// `(composeStart in UTF-16 units, composing text)` for
+    /// `CursorAnchorInfo.Builder.setComposingText`, if composing.
+    pub fn compose_info(&self) -> Option<(i32, String)> {
+        self.state.compose_region.as_ref().map(|r| {
+            (
+                utf16_for_byte(&self.state.text, r.start) as i32,
+                self.state.text[r.clone()].to_owned(),
+            )
+        })
+    }
+
     fn emit(&mut self, event: InputEvent) {
         if self.batch_depth > 0 {
             self.batch.push(event);

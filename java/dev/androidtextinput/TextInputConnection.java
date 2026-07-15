@@ -41,6 +41,9 @@ final class TextInputConnection implements InputConnection {
     private static native boolean nativeBeginBatchEdit();
     private static native boolean nativeEndBatchEdit();
 
+    private static native Object nativeGetExtractedText(int token, int flags);
+    private static native boolean nativeRequestCursorUpdates(int cursorUpdateMode);
+
     /** Trace hook for InputConnection calls the crate does not model yet. */
     private static native void nativeUnhandled(String method);
 
@@ -133,8 +136,8 @@ final class TextInputConnection implements InputConnection {
 
     @Override
     public ExtractedText getExtractedText(ExtractedTextRequest request, int flags) {
-        nativeUnhandled("getExtractedText"); // Phase 4 (with IME_FLAG_NO_FULLSCREEN set, rare)
-        return null;
+        return (ExtractedText)
+                nativeGetExtractedText(request != null ? request.token : 0, flags);
     }
 
     @Override
@@ -176,8 +179,7 @@ final class TextInputConnection implements InputConnection {
 
     @Override
     public boolean requestCursorUpdates(int cursorUpdateMode) {
-        nativeUnhandled("requestCursorUpdates"); // Phase 4 (CursorAnchorInfo)
-        return false;
+        return nativeRequestCursorUpdates(cursorUpdateMode);
     }
 
     @Override

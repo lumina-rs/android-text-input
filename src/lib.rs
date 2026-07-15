@@ -25,7 +25,7 @@ mod types;
 mod utf16;
 
 pub use error::Error;
-pub use types::{ContentType, EditorConfig, EditorState, ImeAction, InputEvent, Key};
+pub use types::{ContentType, EditorConfig, EditorState, ImeAction, InputEvent, Key, Rect};
 
 #[cfg(target_os = "android")]
 mod android;

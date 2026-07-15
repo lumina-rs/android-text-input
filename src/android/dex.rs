@@ -237,6 +237,16 @@ pub(crate) fn shim(env: &mut JNIEnv, context: &JObject) -> Result<&'static Shim,
             ic::native_end_batch_edit as *mut _,
         ),
         native(
+            "nativeGetExtractedText",
+            "(II)Ljava/lang/Object;",
+            ic::native_get_extracted_text as *mut _,
+        ),
+        native(
+            "nativeRequestCursorUpdates",
+            "(I)Z",
+            ic::native_request_cursor_updates as *mut _,
+        ),
+        native(
             "nativeUnhandled",
             "(Ljava/lang/String;)V",
             ic::native_unhandled as *mut _,

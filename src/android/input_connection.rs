@@ -39,7 +39,17 @@ const TYPE_TEXT_FLAG_NO_SUGGESTIONS: i32 = 0x8_0000;
 
 // EditorInfo.imeOptions.
 const IME_FLAG_NO_ENTER_ACTION: i32 = 0x4000_0000;
-const IME_FLAG_NO_FULLSCREEN: i32 = 0x200_0000;
+
+// InputConnection request flags.
+const GET_EXTRACTED_TEXT_MONITOR: i32 = 0x1;
+const CURSOR_UPDATE_IMMEDIATE: i32 = 0x1;
+const CURSOR_UPDATE_MONITOR: i32 = 0x2;
+
+// CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION.
+const FLAG_HAS_VISIBLE_REGION: i32 = 0x1;
+
+const BUILDER_CLASS: &str = "android/view/inputmethod/CursorAnchorInfo$Builder";
+const BUILDER_TYPE: &str = "Landroid/view/inputmethod/CursorAnchorInfo$Builder;";
 
 fn action_code(action: ImeAction) -> i32 {
     match action {
@@ -78,14 +88,14 @@ fn input_type(config: &EditorConfig) -> i32 {
 }
 
 fn ime_options(config: &EditorConfig) -> i32 {
-    // NO_FULLSCREEN until getExtractedText lands in Phase 4 — fullscreen
-    // landscape editing needs the extracted-text protocol to work.
+    // Fullscreen extract mode (landscape) is allowed: getExtractedText and the
+    // monitor protocol are implemented.
     let enter = if config.multiline {
         IME_FLAG_NO_ENTER_ACTION
     } else {
         0
     };
-    action_code(config.action) | IME_FLAG_NO_FULLSCREEN | enter
+    action_code(config.action) | enter
 }
 
 /// Bound to `TextInputView.nativeOnCreateInputConnection`: fill `EditorInfo`.
@@ -140,7 +150,8 @@ pub(crate) extern "system" fn native_on_create_input_connection(
     }
 }
 
-/// Pushes `updateSelection` if the report changed since the last push.
+/// Pushes `updateSelection` if the report changed since the last push, plus
+/// extracted-text and cursor-anchor updates for IMEs that monitor them.
 /// No-op inside a batch edit; `endBatchEdit` triggers the final push.
 pub(crate) fn push_selection_update(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
     let report = {
@@ -183,6 +194,210 @@ pub(crate) fn push_selection_update(env: &mut JNIEnv, session: &Arc<ActiveSessio
     match result {
         Ok(()) => trace!("updateSelection{report:?}"),
         Err(e) => error!("updateSelection failed: {e}"),
+    }
+    push_extracted_text(env, session);
+    if session
+        .anchor_monitor
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        push_cursor_anchor(env, session);
+    }
+}
+
+/// Builds an `android.view.inputmethod.ExtractedText` for the current state.
+fn build_extracted_text<'l>(
+    env: &mut JNIEnv<'l>,
+    session: &Arc<ActiveSession>,
+) -> Result<JObject<'l>, Error> {
+    let (text, sel_start, sel_end) = {
+        let editor = lock_editor(session);
+        let (sel_start, sel_end, ..) = editor.selection_report();
+        (editor.state().text.clone(), sel_start, sel_end)
+    };
+    let extracted = {
+        let r = env.new_object("android/view/inputmethod/ExtractedText", "()V", &[]);
+        check(env, r)?
+    };
+    let jtext = env.new_string(&text).map_err(jni_err)?;
+    let r = env.set_field(
+        &extracted,
+        "text",
+        "Ljava/lang/CharSequence;",
+        JValue::Object(&jtext),
+    );
+    check(env, r)?;
+    for (field, value) in [
+        ("startOffset", 0),
+        ("selectionStart", sel_start),
+        ("selectionEnd", sel_end),
+        ("flags", 0),
+        ("partialStartOffset", -1),
+        ("partialEndOffset", -1),
+    ] {
+        let r = env.set_field(&extracted, field, "I", JValue::Int(value));
+        check(env, r)?;
+    }
+    Ok(extracted)
+}
+
+/// `imm.updateExtractedText(view, token, extracted)` while the IME monitors it
+/// (fullscreen extract mode mirrors the field through these updates).
+fn push_extracted_text(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+    let token = {
+        let monitor = session
+            .extract_monitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        match *monitor {
+            Some(token) => token,
+            None => return,
+        }
+    };
+    let result = (|| -> Result<(), Error> {
+        let extracted = build_extracted_text(env, session)?;
+        let view = session.view.as_obj();
+        let activity = activity_of_view(env, view)?;
+        let imm = input_method_manager(env, &activity)?;
+        let r = env.call_method(
+            &imm,
+            "updateExtractedText",
+            "(Landroid/view/View;ILandroid/view/inputmethod/ExtractedText;)V",
+            &[
+                JValue::Object(view),
+                JValue::Int(token),
+                JValue::Object(&extracted),
+            ],
+        );
+        check(env, r)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => trace!("updateExtractedText(token={token})"),
+        Err(e) => error!("updateExtractedText failed: {e}"),
+    }
+}
+
+/// Builds a `CursorAnchorInfo` (selection, composing text, insertion-marker
+/// rect, window→screen matrix) and pushes it via `updateCursorAnchorInfo`.
+/// This is what makes CJK candidate windows track the caret.
+pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+    let (sel_start, sel_end, compose, rect) = {
+        let editor = lock_editor(session);
+        let (sel_start, sel_end, ..) = editor.selection_report();
+        let compose = editor.compose_info();
+        let rect = *session
+            .cursor_rect
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        (sel_start, sel_end, compose, rect)
+    };
+    let result = (|| -> Result<(), Error> {
+        let builder = {
+            let r = env.new_object(BUILDER_CLASS, "()V", &[]);
+            check(env, r)?
+        };
+        let r = env.call_method(
+            &builder,
+            "setSelectionRange",
+            format!("(II){BUILDER_TYPE}"),
+            &[JValue::Int(sel_start), JValue::Int(sel_end)],
+        );
+        check(env, r)?;
+        if let Some((compose_start, compose_text)) = compose {
+            let jtext = env.new_string(&compose_text).map_err(jni_err)?;
+            let r = env.call_method(
+                &builder,
+                "setComposingText",
+                format!("(ILjava/lang/CharSequence;){BUILDER_TYPE}"),
+                &[JValue::Int(compose_start), JValue::Object(&jtext)],
+            );
+            check(env, r)?;
+        }
+        if let Some(rect) = rect {
+            let r = env.call_method(
+                &builder,
+                "setInsertionMarkerLocation",
+                format!("(FFFFI){BUILDER_TYPE}"),
+                &[
+                    JValue::Float(rect.left),
+                    JValue::Float(rect.top),
+                    JValue::Float(rect.bottom), // baseline: bottom of caret line
+                    JValue::Float(rect.bottom),
+                    JValue::Int(FLAG_HAS_VISIBLE_REGION),
+                ],
+            );
+            check(env, r)?;
+        }
+
+        let view = session.view.as_obj();
+        // The rect is in window coordinates; the matrix maps to screen. Use
+        // the root (decor) view's screen position as the window origin.
+        let root = {
+            let r = env.call_method(view, "getRootView", "()Landroid/view/View;", &[]);
+            check(env, r)?.l().map_err(jni_err)?
+        };
+        let location = env.new_int_array(2).map_err(jni_err)?;
+        {
+            let r = env.call_method(
+                &root,
+                "getLocationOnScreen",
+                "([I)V",
+                &[JValue::Object(&location)],
+            );
+            check(env, r)?;
+        }
+        let mut origin = [0i32; 2];
+        env.get_int_array_region(&location, 0, &mut origin)
+            .map_err(jni_err)?;
+        let matrix = {
+            let r = env.new_object("android/graphics/Matrix", "()V", &[]);
+            check(env, r)?
+        };
+        {
+            let r = env.call_method(
+                &matrix,
+                "setTranslate",
+                "(FF)V",
+                &[
+                    JValue::Float(origin[0] as f32),
+                    JValue::Float(origin[1] as f32),
+                ],
+            );
+            check(env, r)?;
+        }
+        {
+            let r = env.call_method(
+                &builder,
+                "setMatrix",
+                format!("(Landroid/graphics/Matrix;){BUILDER_TYPE}"),
+                &[JValue::Object(&matrix)],
+            );
+            check(env, r)?;
+        }
+
+        let info = {
+            let r = env.call_method(
+                &builder,
+                "build",
+                "()Landroid/view/inputmethod/CursorAnchorInfo;",
+                &[],
+            );
+            check(env, r)?.l().map_err(jni_err)?
+        };
+        let activity = activity_of_view(env, view)?;
+        let imm = input_method_manager(env, &activity)?;
+        let r = env.call_method(
+            &imm,
+            "updateCursorAnchorInfo",
+            "(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V",
+            &[JValue::Object(view), JValue::Object(&info)],
+        );
+        check(env, r)?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => trace!("updateCursorAnchorInfo(sel={sel_start}..{sel_end}, rect={rect:?})"),
+        Err(e) => error!("updateCursorAnchorInfo failed: {e}"),
     }
 }
 
@@ -470,6 +685,59 @@ pub(crate) extern "system" fn native_end_batch_edit(
     // The closing bracket releases the suppressed selection report.
     push_selection_update(&mut env, &session);
     still_open.into()
+}
+
+pub(crate) extern "system" fn native_get_extracted_text(
+    mut env: JNIEnv,
+    _class: JClass,
+    token: jint,
+    flags: jint,
+) -> jobject {
+    let Some(session) = active_session() else {
+        return std::ptr::null_mut();
+    };
+    let monitor = flags & GET_EXTRACTED_TEXT_MONITOR != 0;
+    trace!("getExtractedText(token={token}, flags={flags:#x}) monitor={monitor}");
+    *session
+        .extract_monitor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = monitor.then_some(token);
+    match build_extracted_text(&mut env, &session) {
+        Ok(extracted) => extracted.into_raw(),
+        Err(e) => {
+            error!("building ExtractedText failed: {e}");
+            std::ptr::null_mut()
+        }
+    }
+}
+
+pub(crate) extern "system" fn native_request_cursor_updates(
+    mut env: JNIEnv,
+    _class: JClass,
+    cursor_update_mode: jint,
+) -> jboolean {
+    let Some(session) = active_session() else {
+        return 0;
+    };
+    let monitor = cursor_update_mode & CURSOR_UPDATE_MONITOR != 0;
+    let immediate = cursor_update_mode & CURSOR_UPDATE_IMMEDIATE != 0;
+    trace!("requestCursorUpdates({cursor_update_mode:#x}) immediate={immediate} monitor={monitor}");
+    session
+        .anchor_monitor
+        .store(monitor, std::sync::atomic::Ordering::Relaxed);
+    // Push the current anchor now whenever we already have a caret rect, not
+    // only for IMMEDIATE: IMEs that request MONITOR at onStartInput (Gboard
+    // does) can place their candidate window immediately instead of waiting for
+    // the next edit. Sending one extra CursorAnchorInfo is harmless.
+    let have_rect = session
+        .cursor_rect
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .is_some();
+    if (immediate || monitor) && have_rect {
+        push_cursor_anchor(&mut env, &session);
+    }
+    1
 }
 
 pub(crate) extern "system" fn native_unhandled(

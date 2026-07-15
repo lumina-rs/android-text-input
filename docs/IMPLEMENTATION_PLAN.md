@@ -10,11 +10,33 @@
 > benchmark is Google's GameTextInput; the packaging benchmark is `android-activity`
 > (no Gradle, no AAR, one crate).
 
-Status: **Phase 3 complete** (2026-07-14) — full InputConnection core, 52 host
-unit tests, English matrix essentials verified on-device with Gboard (typing,
-autocorrect batch, sentence caps, glide typing, emoji commit + UTF-16 backspace,
-editor action), all with the consumer mirror in sync. Next: Phase 4
-(composition/CJK + the full keyboard matrix).
+Status: **Phase 4 in progress** (2026-07-14) — composition APIs implemented and
+Gboard Pinyin verified on-device; remaining matrix rows need their keyboards
+installed. 53 host unit tests. Added: `set_cursor_rect` → `CursorAnchorInfo`
+(via `requestCursorUpdates` monitoring), `getExtractedText` + monitor
+(fullscreen landscape), password/number/email content types.
+
+Key on-device finding (Pixel 9, Gboard): **Gboard Pinyin never sends the pinyin
+as inline composing text** — it holds pinyin in its own floating box near the
+keyboard and only `commitText`s the chosen hanzi. Confirmed this is Gboard's
+behavior, not a bug in the crate: a native `EditText` (Settings search,
+`inputType=0x300001`) shows the identical floating box and receives no inline
+pinyin either. So the crate's field is indistinguishable from a real EditText
+here. Consequences:
+- The `Compose` event stream is exercised by autocorrect (`ComposeRegion`) and
+  will be by Japanese; Pinyin exercises the `Commit` path only.
+- `CursorAnchorInfo` is sent and valid (verified: `updateCursorAnchorInfo`
+  succeeds with rect + window→screen matrix on session start), but this Gboard
+  version docks Pinyin candidates to the keyboard, so it isn't *visually*
+  exercised by Pinyin — Japanese inline conversion would show it moving.
+- `getExtractedText` verified: rotating to landscape put Gboard in fullscreen
+  extract mode and its `ExtractEditText` correctly rendered the committed hanzi
+  from our state, then stayed in sync via `updateExtractedText` monitor pushes.
+
+There was a real bug found and fixed here: `requestCursorUpdates(MONITOR)`
+arrives *after* `begin()` returns, so pushing the initial anchor only on
+`IMMEDIATE` meant CJK keyboards never got a first `CursorAnchorInfo`. Now we
+also push when MONITOR is enabled and a rect is already stored.
 
 Decisions and findings so far (details in `harness/README.md` and code docs):
 
@@ -210,6 +232,23 @@ Goal: the reason this crate exists — composition-heavy input works.
 
 Deliverable: matrix checklist committed to the repo with pass/fail per keyboard and
 Android version tested.
+
+#### Matrix results (device: Pixel 9 Pro, Android 15 / API 35)
+
+| Keyboard | Status | Notes |
+|----------|--------|-------|
+| Gboard (en) | ✅ typing, autocorrect, glide/swipe, emoji, backspace-over-emoji | Phase 3; mirror in sync throughout |
+| Gboard Pinyin | ✅ composition (via commit), candidate select | Pinyin held in Gboard's floating box (matches native EditText); hanzi arrives as `Commit`, mirror in sync. `CursorAnchorInfo` sent & valid but not visually exercised (candidates docked to keyboard this Gboard version) |
+| Fullscreen extract (landscape) | ✅ | `getExtractedText` populates the `ExtractEditText`; `updateExtractedText` keeps it synced |
+| Samsung Keyboard | ⬜ not tested | keyboard not installed |
+| SwiftKey | ⬜ not tested | keyboard not installed |
+| Gboard Japanese | ⬜ not tested | language not installed; would exercise inline `Compose` + moving candidate window |
+| Korean | ⬜ not tested | keyboard not installed; jamo compose/decompose on backspace |
+
+Remaining rows need their keyboards/languages installed on the device. The code
+paths they exercise (inline `Compose`, `CursorAnchorInfo`-positioned candidate
+window, jamo `ReplaceRange`) are implemented and host-tested; on-device
+confirmation is pending hardware setup.
 
 ### Phase 5: Polish and publish
 

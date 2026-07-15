@@ -384,6 +384,17 @@ fn surrounding_text_with_surrogates() {
 }
 
 #[test]
+fn compose_info_reports_utf16_start_and_text() {
+    // No composing → None.
+    assert_eq!(Editor::new(state("abc", 0..0)).compose_info(), None);
+    // Composing region reported with UTF-16 start (past a surrogate pair).
+    let mut initial = state("😀ab", 0..0);
+    initial.compose_region = Some(4..6); // "ab", starting after 😀 (2 units)
+    let editor = Editor::new(initial);
+    assert_eq!(editor.compose_info(), Some((2, "ab".to_owned())));
+}
+
+#[test]
 fn selection_report_utf16() {
     let mut initial = state("😀bc", 4..5);
     initial.compose_region = Some(0..4);

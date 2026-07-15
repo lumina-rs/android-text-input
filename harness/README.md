@@ -76,3 +76,16 @@ Autocorrect arrives as a `Batch`, backspace over committed text as
 `KeyEvent { key: Backspace, .. }`, emoji deletion as UTF-16-unit
 `deleteSurroundingText` translated to byte ranges. The keyboard matrix in
 `../docs/IMPLEMENTATION_PLAN.md` is driven from here.
+
+The harness feeds a **pretend caret rectangle** (`set_cursor_rect`) on session
+start and after every edit — a fake 24px-per-glyph layout from (40, 300). This
+primes `CursorAnchorInfo` so CJK keyboards can place their candidate window;
+it's the stand-in for a real app reporting its caret geometry. Rotating the
+device to landscape exercises the fullscreen extract path — Gboard's own
+`ExtractEditText` mirrors the field via `getExtractedText` /
+`updateExtractedText`.
+
+Note on CJK (observed with Gboard Pinyin on Android 15): the pinyin string is
+shown in Gboard's own floating box and only the chosen character is
+`commitText`'d — this matches a native `EditText` exactly, so the harness logs
+`Commit` events for hanzi, not `Compose` events for the raw pinyin.

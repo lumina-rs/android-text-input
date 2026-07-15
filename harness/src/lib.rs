@@ -10,7 +10,7 @@
 
 use android_activity::input::{InputEvent, MotionAction};
 use android_activity::{AndroidApp, InputStatus, MainEvent, PollEvent};
-use android_text_input::{EditorConfig, EditorState, TextInputSession};
+use android_text_input::{EditorConfig, EditorState, Rect, TextInputSession};
 
 const TAG: &str = "TextInputHarness";
 
@@ -119,10 +119,26 @@ fn android_main(app: AndroidApp) {
                 } else {
                     log::error!("MIRROR DIVERGED:\n  crate:  {state:?}\n  mirror: {mirror:?}");
                 }
+                push_caret(live, &state);
             }
         }
     }
     log::info!("harness exiting");
+}
+
+/// A pretend caret rect that advances with the cursor as if drawing 24px glyphs
+/// from (40, 300). CJK keyboards compose inline only once they have a valid
+/// CursorAnchorInfo, so this must be pushed on session start and after every
+/// edit — not just when the app itself renders.
+fn push_caret(session: &TextInputSession, state: &EditorState) {
+    let glyphs = state.text[..state.selection.start].chars().count() as f32;
+    let caret_x = 40.0 + glyphs * 24.0;
+    session.set_cursor_rect(Rect {
+        left: caret_x,
+        top: 300.0,
+        right: caret_x + 3.0,
+        bottom: 340.0,
+    });
 }
 
 fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>, mirror: &mut EditorState) {
@@ -149,6 +165,9 @@ fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>, mirror: &mut
             match begun {
                 Ok(new) => {
                     log::info!("tap: session begun (keyboard requested)");
+                    // Prime CursorAnchorInfo so CJK keyboards compose inline
+                    // from the first keystroke instead of a floating box.
+                    push_caret(&new, mirror);
                     *session = Some(new);
                 }
                 Err(e) => log::error!("tap: begin failed: {e}"),

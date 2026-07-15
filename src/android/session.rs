@@ -14,6 +14,7 @@
 //! always re-derived from `view.getContext()`, never cached, so an activity
 //! recreation can't leave us holding a dead handle.
 
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use jni::objects::{GlobalRef, JClass, JObject, JValue};
@@ -22,11 +23,11 @@ use jni::JNIEnv;
 use log::{error, trace, warn};
 
 use crate::editor::Editor;
-use crate::types::{EditorConfig, EditorState, InputEvent};
+use crate::types::{EditorConfig, EditorState, InputEvent, Rect};
 use crate::Error;
 
 use super::dex::{android_handles, check, class_of, jni_err, shim};
-use super::input_connection::{push_selection_update, restart_input};
+use super::input_connection::{push_cursor_anchor, push_selection_update, restart_input};
 use super::main_thread::{post_task, run_on_main, Task};
 
 /// `android.R.id.content` — stable public API since API 1.
@@ -47,6 +48,14 @@ pub(crate) struct ActiveSession {
     /// Last `(selStart, selEnd, candStart, candEnd)` pushed via
     /// `updateSelection`, for deduplication.
     pub last_reported: Mutex<(i32, i32, i32, i32)>,
+    /// Caret rectangle from `set_cursor_rect`, window coordinates.
+    pub cursor_rect: Mutex<Option<Rect>>,
+    /// IME asked for continuous `CursorAnchorInfo` updates
+    /// (`requestCursorUpdates` with CURSOR_UPDATE_MONITOR).
+    pub anchor_monitor: AtomicBool,
+    /// `Some(token)` while the IME monitors extracted text
+    /// (`getExtractedText` with GET_EXTRACTED_TEXT_MONITOR).
+    pub extract_monitor: Mutex<Option<i32>>,
 }
 
 /// The active session, if any. Read by the native callbacks; guarded by a
@@ -181,6 +190,28 @@ impl TextInputSession {
         }
     }
 
+    /// Updates the caret rectangle (window coordinates, i.e. the app's surface
+    /// pixel space). IMEs that requested cursor-anchor monitoring — CJK
+    /// keyboards positioning their candidate window — receive a
+    /// `CursorAnchorInfo` update. Call whenever the caret moves or the text
+    /// layout changes.
+    pub fn set_cursor_rect(&self, rect: Rect) {
+        let shared = self.shared.clone();
+        let result = run_on_main(move |env| {
+            *shared.cursor_rect.lock().unwrap_or_else(|e| e.into_inner()) = Some(rect);
+            if shared
+                .anchor_monitor
+                .load(std::sync::atomic::Ordering::Relaxed)
+            {
+                push_cursor_anchor(env, &shared);
+            }
+            Ok(())
+        });
+        if let Err(e) = result {
+            error!("set_cursor_rect failed: {e}");
+        }
+    }
+
     /// Hides the keyboard, releases focus, and detaches the view.
     pub fn end(mut self) {
         self.end_inner();
@@ -234,6 +265,9 @@ fn begin_on_main(
         last_reported: Mutex::new(editor.selection_report()),
         editor: Mutex::new(editor),
         config,
+        cursor_rect: Mutex::new(None),
+        anchor_monitor: AtomicBool::new(false),
+        extract_monitor: Mutex::new(None),
     });
     // Publish before attaching: attachment triggers onCreateInputConnection,
     // which reads the session.

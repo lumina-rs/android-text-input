@@ -111,6 +111,23 @@ impl EditorState {
     }
 }
 
+/// A caret rectangle in window coordinates (the same pixel space the app
+/// renders its surface in). Passed to
+/// [`set_cursor_rect`](crate::TextInputSession::set_cursor_rect) so IMEs can
+/// position candidate/popup windows at the caret instead of the screen edge —
+/// load-bearing for CJK input.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Rect {
+    /// Left edge (also used as the insertion-marker x position).
+    pub left: f32,
+    /// Top of the caret line.
+    pub top: f32,
+    /// Right edge.
+    pub right: f32,
+    /// Bottom of the caret line (also used as the text baseline).
+    pub bottom: f32,
+}
+
 /// How the keyboard should be configured for a session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorConfig {
