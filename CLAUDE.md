@@ -101,12 +101,13 @@ composition work; "types English" is not.
 
 ## Relationship to Lumina
 
-This crate is the candidate implementation for Phase 4 of
-`~/Dev/lumina/docs/implementation_plans/ANDROID_SUPPORT_PLAN.md` (soft keyboard / IME),
-as the alternative to the GameTextInput path. If adopted there, lumina gains a
-`src/platform/android/ime.rs` driver (days of glue) and the GameActivity/Gradle
-requirement in that plan can be revisited. Decisions about lumina belong in lumina's
-plan doc, not here.
+This crate is the path of record for Phase 4 of
+`~/Dev/lumina/docs/implementation_plans/ANDROID_SUPPORT_PLAN.md` (soft keyboard / IME);
+GameTextInput is that plan's fallback. Lumina's side is a
+`src/platform/android/ime.rs` driver (days of glue) translating `InputEvent` →
+`ImeEvent`, and because this crate is activity-flavor-agnostic, lumina's packaging
+stays on the gradle-less NativeActivity path. Decisions about lumina belong in
+lumina's plan doc, not here.
 
 ## References
 

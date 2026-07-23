@@ -51,7 +51,7 @@ Decisions and findings so far (details in `harness/README.md` and code docs):
   hops use a generic trampoline (`postTask`/`nativeRunTask`) so all logic stays in
   Rust. The view's `onCreateInputConnection` currently returns a placeholder
   `BaseInputConnection` — replaced in Phase 3.
-Relationship to lumina: candidate for `ANDROID_SUPPORT_PLAN.md` Phase 4 (see CLAUDE.md).
+Relationship to lumina: path of record for `ANDROID_SUPPORT_PLAN.md` Phase 4 (see CLAUDE.md).
 
 ---
 
