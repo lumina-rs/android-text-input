@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 rust-version = "1.75"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/lumina-rs/android-text-input"
 description = "Soft-keyboard text input for self-rendered Android apps: the editor side of the input-method framework, exposed as an event-shaped Rust API."
 keywords = ["android", "ime", "keyboard", "text-input", "soft-keyboard"]
 categories = ["os", "api-bindings"]

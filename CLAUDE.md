@@ -102,7 +102,7 @@ composition work; "types English" is not.
 ## Relationship to Lumina
 
 This crate is the path of record for Phase 4 of
-`~/Dev/lumina/docs/implementation_plans/ANDROID_SUPPORT_PLAN.md` (soft keyboard / IME);
+`../lumina/docs/implementation_plans/ANDROID_SUPPORT_PLAN.md` (soft keyboard / IME; lumina is a sibling checkout);
 GameTextInput is that plan's fallback. Lumina's side is a
 `src/platform/android/ime.rs` driver (days of glue) translating `InputEvent` →
 `ImeEvent`, and because this crate is activity-flavor-agnostic, lumina's packaging
@@ -116,3 +116,9 @@ lumina's plan doc, not here.
 - android-activity #18 (maintainers on custom InputConnection): https://github.com/rust-mobile/android-activity/issues/18
 - winit #1823 / #2766 (why winit can't be waited on): https://github.com/rust-windowing/winit/issues/1823
 - `InputConnection` docs (the contract we implement): https://developer.android.com/reference/android/view/inputmethod/InputConnection
+
+## Commits
+
+No `Co-Authored-By:` or `Claude-Session:` trailers on commits in this repo. A session
+URL is account-scoped metadata that does not belong in a public history. Write the
+message as the author of the change.
