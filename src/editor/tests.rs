@@ -530,6 +530,7 @@ fn unbalanced_end_batch_ignored() {
 // --- state entry points -------------------------------------------------------------
 
 #[test]
+#[allow(clippy::reversed_empty_ranges)] // the reversed selection is the input under test
 fn new_normalizes_invalid_initial_state() {
     let editor = Editor::new(EditorState {
         text: "a😀".to_owned(),
