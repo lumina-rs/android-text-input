@@ -124,7 +124,10 @@ fn latest_platform_jar(sdk: &Path) -> PathBuf {
     };
     let jar = dir.join("android.jar");
     if !jar.is_file() {
-        fail(&format!("{} exists but contains no android.jar", dir.display()));
+        fail(&format!(
+            "{} exists but contains no android.jar",
+            dir.display()
+        ));
     }
     jar
 }
@@ -149,17 +152,17 @@ fn latest_d8_jar(sdk: &Path) -> PathBuf {
     };
     let jar = dir.join("lib").join("d8.jar");
     if !jar.is_file() {
-        fail(&format!("{} exists but contains no lib/d8.jar", dir.display()));
+        fail(&format!(
+            "{} exists but contains no lib/d8.jar",
+            dir.display()
+        ));
     }
     jar
 }
 
 /// Highest-versioned subdirectory of `dir`, where `parse` extracts a sortable
 /// version key from the directory name.
-fn highest_versioned_dir(
-    dir: &Path,
-    parse: impl Fn(&str) -> Option<Vec<u64>>,
-) -> Option<PathBuf> {
+fn highest_versioned_dir(dir: &Path, parse: impl Fn(&str) -> Option<Vec<u64>>) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     entries
         .filter_map(|e| e.ok())
@@ -175,7 +178,12 @@ fn highest_versioned_dir(
 /// Prefers `$JAVA_HOME/bin/<tool>`; falls back to PATH.
 fn jdk_tool(java_home: Option<&Path>, tool: &str) -> PathBuf {
     if let Some(home) = java_home {
-        let candidate = home.join("bin").join(tool);
+        // A Windows JDK ships `javac.exe`; the build host, not the target,
+        // decides the suffix.
+        let candidate = home
+            .join("bin")
+            .join(tool)
+            .with_extension(env::consts::EXE_EXTENSION);
         if candidate.is_file() {
             return candidate;
         }
@@ -193,7 +201,9 @@ fn collect_files(root: impl AsRef<Path>, extension: &str) -> Vec<PathBuf> {
     let mut files = Vec::new();
     let mut stack = vec![root.as_ref().to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = fs::read_dir(&dir) else { continue };
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
         for entry in entries.filter_map(|e| e.ok()) {
             let path = entry.path();
             if path.is_dir() {
