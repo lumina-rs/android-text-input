@@ -43,11 +43,11 @@ Decisions and findings so far (details in `harness/README.md` and code docs):
 - Phase 1: build-time `javac`+`d8` (SDK required to build); revisit if consumer
   friction shows up. 16 KB-page devices reject 4 KB-aligned ELF segments — consumers
   (and the harness) must link with `-Wl,-z,max-page-size=16384` until NDK r28+.
-- Phase 2: `android-activity` registers the **Application**, not the Activity, with
-  `ndk-context` — so "activity handle via ndk-context" only holds for
-  NativeActivity-style glue. API grew `begin_with_activity(jobject)` for
-  android-activity/winit consumers (`AndroidApp::activity_as_ptr()`); after begin the
-  activity is always re-derived from `view.getContext()`, never cached. Main-thread
+- Phase 2: the activity comes from `android-activity` — `begin(&AndroidApp, ..)`.
+  (`ndk-context` holds the **Application** under android-activity, never the
+  Activity.) The JavaVM is jni 0.22's `JavaVM::singleton()`, which android-activity
+  initializes. After begin the activity is always re-derived from
+  `view.getContext()`, never cached. Main-thread
   hops use a generic trampoline (`postTask`/`nativeRunTask`) so all logic stays in
   Rust. The view's `onCreateInputConnection` currently returns a placeholder
   `BaseInputConnection` — replaced in Phase 3.
@@ -71,8 +71,9 @@ Relationship to lumina: path of record for `ANDROID_SUPPORT_PLAN.md` Phase 4 (se
 3. **Java is marshaling only.** The shim classes convert JNI types and hop threads.
    Zero logic lives in Java — logic in Java can't be unit-tested from `cargo test` and
    rots invisibly.
-4. **Activity-flavor-agnostic.** Activity handle via `ndk-context`. Must work under
-   NativeActivity, GameActivity, and custom activities. No `android-activity` dependency.
+4. **Activity via `android-activity`.** Works under both of its backends (NativeActivity,
+   GameActivity). Custom activities outside android-activity are out of scope: taking a
+   raw activity pointer would put `unsafe` in the public API.
 5. **Host-testable semantics.** Every compose/commit/delete/batch edge case is a host
    unit test against the state machine. Devices are for discovering keyboard behavior,
    not for verifying our logic.
@@ -163,8 +164,9 @@ Goal: prove the packaging technique end to end before writing any input logic.
   (`ANDROID_HOME`/`ANDROID_SDK_ROOT`), compile `java/*.java` with `javac`, dex with
   `d8`, `include_bytes!` the result. Clear, actionable error messages when the SDK is
   missing — this is the first thing every new consumer hits.
-- Runtime: `InMemoryDexClassLoader` via `ndk-context`'s JavaVM, load the helper class,
-  `RegisterNatives` for Rust callbacks.
+- Runtime: `InMemoryDexClassLoader` parented to the activity's class loader; the shim
+  classes are jni `bind_java_type!` bindings looked up through it, which registers
+  their natives.
 - Harness app (`harness/`): minimal NativeActivity binary (cargo-apk or xbuild), logs
   to `adb logcat`. No rendering, ever.
 

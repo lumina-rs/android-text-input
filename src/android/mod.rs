@@ -1,8 +1,9 @@
 //! Android-only internals: the JNI bridge, main-thread dispatch, and sessions.
 //!
-//! This is the only part of the crate allowed to contain `unsafe` (see CLAUDE.md).
-//! Everything here degrades into [`crate::Error`] rather than panicking — JNI
-//! failures on the callback path log and continue, they never abort.
+//! The crate's one `unsafe` call lives here, in `dex::activity_of` (see
+//! CLAUDE.md). Everything here degrades into [`crate::Error`] rather than
+//! panicking — JNI failures on the callback path log and continue, they never
+//! abort.
 
 mod dex;
 mod input_connection;

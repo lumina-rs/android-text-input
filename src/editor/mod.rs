@@ -8,8 +8,6 @@
 //! conversion happens here via [`crate::utf16`]. Semantics follow AOSP's
 //! `BaseInputConnection`, the de-facto contract IMEs are tested against.
 
-#![deny(unsafe_code)]
-
 #[cfg(test)]
 mod tests;
 

@@ -21,11 +21,12 @@ jobs:
   # bridge is the only consumer of the editor state machine, so this is the one
   # target where dead code in it is visible. Ubuntu runners ship an Android SDK
   # (ANDROID_HOME preinstalled) and a JDK, which is all build.rs needs; no NDK
-  # required because clippy never links.
+  # required because clippy never links. android-activity refuses to build
+  # without a backend; the app picks it, so CI picks NativeActivity.
   android-check:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup update stable && rustup default stable
       - run: rustup target add aarch64-linux-android
-      - run: cargo clippy --target aarch64-linux-android -- -D warnings
+      - run: cargo clippy --target aarch64-linux-android --features android-activity/native-activity -- -D warnings

@@ -9,8 +9,7 @@
 //!
 //! Tokens are registry IDs, not pointers: the closure lives in a
 //! `Mutex<HashMap>` until its callback claims it with a remove. A duplicate or
-//! stale callback is a logged lookup miss instead of undefined behavior, which
-//! keeps this module free of `unsafe`.
+//! stale callback is a logged lookup miss instead of undefined behavior.
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -18,16 +17,16 @@ use std::sync::{mpsc, Mutex, OnceLock};
 
 use jni::objects::JClass;
 use jni::sys::jlong;
-use jni::JNIEnv;
+use jni::{jni_sig, jni_str, Env};
 use log::{error, trace};
 
 use crate::Error;
 
-use super::dex::{android_handles, check, class_of, jni_err, shim};
+use super::dex::{check, ensure_shim_loaded, java_vm, TextInputHelper};
 
 /// A closure posted to the main thread. Receives an env attached to the main
-/// thread; must not panic (the callback path aborts on unwind).
-pub(crate) type Task = Box<dyn FnOnce(&mut JNIEnv) + Send + 'static>;
+/// thread. A panic is caught at the native-method boundary and logged.
+pub(crate) type Task = Box<dyn for<'l> FnOnce(&mut Env<'l>) + Send + 'static>;
 
 /// Tasks awaiting their main-thread callback, keyed by the token passed
 /// through Java.
@@ -47,26 +46,25 @@ fn take_task(token: i64) -> Option<Task> {
 
 /// Bound to `TextInputHelper.nativeRunTask`. Claims the closure registered
 /// under `token` and runs it on the main thread.
-pub(crate) extern "system" fn native_run_task(mut env: JNIEnv, _class: JClass, token: jlong) {
-    let Some(task) = take_task(token) else {
-        error!("nativeRunTask: no task registered for token {token} (duplicate or stale callback)");
-        return;
-    };
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        task(&mut env);
-    }));
-    if result.is_err() {
-        // Never unwind into the JVM: log and degrade (code standards, CLAUDE.md).
-        error!("main-thread task panicked; state may be inconsistent");
+pub(crate) fn native_run_task<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    token: jlong,
+) -> Result<(), Error> {
+    match take_task(token) {
+        Some(task) => task(env),
+        None => {
+            error!(
+                "nativeRunTask: no task registered for token {token} (duplicate or stale callback)"
+            )
+        }
     }
+    Ok(())
 }
 
 /// Posts `task` to the main looper after `delay_millis`.
-pub(crate) fn post_task(env: &mut JNIEnv, task: Task, delay_millis: i64) -> Result<(), Error> {
-    // The ndk-context Context (Application or Activity, either is fine for
-    // class loading) is all the shim lookup needs.
-    let context = android_handles()?.context_object();
-    let helper = shim(env, &context)?.helper.clone();
+pub(crate) fn post_task(env: &mut Env, task: Task, delay_millis: i64) -> Result<(), Error> {
+    ensure_shim_loaded()?;
 
     let token = NEXT_TOKEN.fetch_add(1, Ordering::Relaxed);
     pending_tasks()
@@ -75,12 +73,7 @@ pub(crate) fn post_task(env: &mut JNIEnv, task: Task, delay_millis: i64) -> Resu
         .insert(token, task);
 
     let posted = {
-        let r = env.call_static_method(
-            class_of(&helper),
-            "postTask",
-            "(JJ)V",
-            &[token.into(), delay_millis.into()],
-        );
+        let r = TextInputHelper::post_task(env, token, delay_millis);
         check(env, r)
     };
     if let Err(e) = posted {
@@ -92,18 +85,31 @@ pub(crate) fn post_task(env: &mut JNIEnv, task: Task, delay_millis: i64) -> Resu
 }
 
 /// `Looper.getMainLooper().isCurrentThread()`.
-fn is_main_thread(env: &mut JNIEnv) -> Result<bool, Error> {
+fn is_main_thread(env: &mut Env) -> Result<bool, Error> {
     let main_looper = {
         let r = env.call_static_method(
-            "android/os/Looper",
-            "getMainLooper",
-            "()Landroid/os/Looper;",
+            jni_str!("android/os/Looper"),
+            jni_str!("getMainLooper"),
+            jni_sig!("()Landroid/os/Looper;"),
             &[],
         );
-        check(env, r)?.l().map_err(jni_err)?
+        check(env, r)?.l()?
     };
-    let r = env.call_method(&main_looper, "isCurrentThread", "()Z", &[]);
-    check(env, r)?.z().map_err(jni_err)
+    let r = env.call_method(
+        &main_looper,
+        jni_str!("isCurrentThread"),
+        jni_sig!("()Z"),
+        &[],
+    );
+    Ok(check(env, r)?.z()?)
+}
+
+/// Where [`run_on_main`]'s closure ended up.
+enum Dispatch<T> {
+    /// The caller was the main thread; this is the closure's result.
+    Inline(Result<T, Error>),
+    /// Posted to the main looper; the result arrives here.
+    Posted(mpsc::Receiver<Result<T, Error>>),
 }
 
 /// Runs `f` on the Android main thread and returns its result.
@@ -113,23 +119,26 @@ fn is_main_thread(env: &mut JNIEnv) -> Result<bool, Error> {
 /// the calling thread blocks until it completes.
 pub(crate) fn run_on_main<T, F>(f: F) -> Result<T, Error>
 where
-    F: FnOnce(&mut JNIEnv) -> Result<T, Error> + Send + 'static,
+    F: for<'l> FnOnce(&mut Env<'l>) -> Result<T, Error> + Send + 'static,
     T: Send + 'static,
 {
-    let handles = android_handles()?;
-    let mut env = handles.vm.attach_current_thread().map_err(jni_err)?;
-
-    if is_main_thread(&mut env)? {
-        return f(&mut env);
+    let dispatch = java_vm()?.attach_current_thread(|env| -> Result<_, Error> {
+        if is_main_thread(env)? {
+            return Ok(Dispatch::Inline(f(env)));
+        }
+        trace!("posting task to main thread and waiting");
+        let (tx, rx) = mpsc::channel();
+        let task: Task = Box::new(move |env| {
+            // A dropped receiver just means the caller gave up; nothing to do.
+            let _ = tx.send(f(env));
+        });
+        post_task(env, task, 0)?;
+        Ok(Dispatch::Posted(rx))
+    })?;
+    match dispatch {
+        Dispatch::Inline(result) => result,
+        Dispatch::Posted(rx) => rx
+            .recv()
+            .map_err(|_| Error::Jni("main-thread task was dropped without running".into()))?,
     }
-
-    trace!("posting task to main thread and waiting");
-    let (tx, rx) = mpsc::channel();
-    let task: Task = Box::new(move |env| {
-        // A dropped receiver just means the caller gave up; nothing to do.
-        let _ = tx.send(f(env));
-    });
-    post_task(&mut env, task, 0)?;
-    rx.recv()
-        .map_err(|_| Error::Jni("main-thread task was dropped without running".into()))?
 }

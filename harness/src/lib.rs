@@ -58,7 +58,7 @@ fn android_main(app: AndroidApp) {
     );
 
     log::info!("harness starting (phase 3: tap to toggle keyboard, type and watch events)");
-    match android_text_input::self_test() {
+    match android_text_input::self_test(&app) {
         Ok(proof) => log::info!("self-test PASS: {proof}"),
         Err(e) => log::error!("self-test FAIL: {e}"),
     }
@@ -150,19 +150,7 @@ fn toggle(app: &AndroidApp, session: &mut Option<TextInputSession>, mirror: &mut
         None => {
             let initial = EditorState::default();
             *mirror = initial.clone();
-            // android-activity registers the Application with ndk-context, so
-            // the activity must be passed explicitly (plain `begin()` returns
-            // Error::NotAnActivity here).
-            // SAFETY: activity_as_ptr() is a valid global ref to the activity
-            // for the life of the app glue.
-            let begun = unsafe {
-                TextInputSession::begin_with_activity(
-                    app.activity_as_ptr(),
-                    EditorConfig::default(),
-                    initial,
-                )
-            };
-            match begun {
+            match TextInputSession::begin(app, EditorConfig::default(), initial) {
                 Ok(new) => {
                     log::info!("tap: session begun (keyboard requested)");
                     // Prime CursorAnchorInfo so CJK keyboards compose inline

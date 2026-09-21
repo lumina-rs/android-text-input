@@ -9,13 +9,13 @@
 //! The Java shim is compiled to DEX at build time (requires an Android SDK; see
 //! the crate README) and loaded at runtime via `InMemoryDexClassLoader`, so
 //! consumers need no Gradle, no AAR, and no `.java` files of their own. The
-//! activity handle comes from [`ndk-context`], making the crate work under
-//! NativeActivity, GameActivity, or custom activities alike.
+//! activity comes from [`android-activity`]'s `AndroidApp`, so the crate works
+//! under either of its backends (NativeActivity or GameActivity).
 //!
 //! Everything except the JNI bridge is platform-independent and host-testable;
 //! the bridge itself only exists when `target_os = "android"`.
 //!
-//! [`ndk-context`]: https://crates.io/crates/ndk-context
+//! [`android-activity`]: https://crates.io/crates/android-activity
 
 #![warn(missing_docs)]
 

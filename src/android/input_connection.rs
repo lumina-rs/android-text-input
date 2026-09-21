@@ -4,7 +4,9 @@
 //! on the synchronous ones, so handlers only take the editor mutex (never app
 //! logic) and return. Each call is trace-logged with its arguments and result —
 //! the keyboard matrix is debugged by reading these logs. A call after the
-//! session ended degrades to false/null.
+//! session ended degrades to false/null, and so does a failed one: the
+//! bindings' `LogErrorAndDefault` policy logs the error and returns the
+//! default.
 //!
 //! Outbound sync (Risk: cursor teleports and autocorrect loops): after every
 //! mutation outside a batch, the new selection/compose is pushed via
@@ -13,16 +15,16 @@
 use std::sync::Arc;
 
 use jni::objects::{JClass, JObject, JString, JValue};
-use jni::sys::{jboolean, jint, jobject, jstring};
-use jni::JNIEnv;
+use jni::sys::jint;
+use jni::{jni_sig, jni_str, Env};
 use log::{error, trace};
 
 use crate::types::{ContentType, EditorConfig, ImeAction};
 use crate::Error;
 
-use super::dex::{check, jni_err};
+use super::dex::{check, EditorInfo};
 use super::session::{
-    activity_of_view, active_session, input_method_manager, lock_editor, ActiveSession,
+    active_session, activity_of_view, input_method_manager, lock_editor, ActiveSession,
 };
 
 // EditorInfo.inputType (stable API constants).
@@ -48,9 +50,6 @@ const CURSOR_UPDATE_MONITOR: i32 = 0x2;
 // CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION.
 const FLAG_HAS_VISIBLE_REGION: i32 = 0x1;
 
-const BUILDER_CLASS: &str = "android/view/inputmethod/CursorAnchorInfo$Builder";
-const BUILDER_TYPE: &str = "Landroid/view/inputmethod/CursorAnchorInfo$Builder;";
-
 fn action_code(action: ImeAction) -> i32 {
     match action {
         ImeAction::None => 1,
@@ -75,7 +74,9 @@ fn input_type(config: &EditorConfig) -> i32 {
         0
     };
     match config.content_type {
-        ContentType::Text => TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_CAP_SENTENCES | autocorrect | multiline,
+        ContentType::Text => {
+            TYPE_CLASS_TEXT | TYPE_TEXT_FLAG_CAP_SENTENCES | autocorrect | multiline
+        }
         ContentType::Password => {
             // Passwords must never feed suggestions or IME learning.
             TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_PASSWORD | TYPE_TEXT_FLAG_NO_SUGGESTIONS
@@ -83,7 +84,9 @@ fn input_type(config: &EditorConfig) -> i32 {
         ContentType::Number => TYPE_CLASS_NUMBER,
         ContentType::Phone => TYPE_CLASS_PHONE,
         ContentType::Email => TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_EMAIL_ADDRESS | autocorrect,
-        ContentType::Uri => TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_URI | TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+        ContentType::Uri => {
+            TYPE_CLASS_TEXT | TYPE_TEXT_VARIATION_URI | TYPE_TEXT_FLAG_NO_SUGGESTIONS
+        }
     }
 }
 
@@ -99,14 +102,14 @@ fn ime_options(config: &EditorConfig) -> i32 {
 }
 
 /// Bound to `TextInputView.nativeOnCreateInputConnection`: fill `EditorInfo`.
-pub(crate) extern "system" fn native_on_create_input_connection(
-    mut env: JNIEnv,
-    _class: JClass,
-    out_attrs: JObject,
-) {
+pub(crate) fn native_on_create_input_connection<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    out_attrs: EditorInfo<'local>,
+) -> Result<(), Error> {
     let Some(session) = active_session() else {
         trace!("onCreateInputConnection with no active session; leaving EditorInfo defaults");
-        return;
+        return Ok(());
     };
     let (sel_start, sel_end, ..) = lock_editor(&session).selection_report();
     let input_type = input_type(&session.config);
@@ -116,44 +119,43 @@ pub(crate) extern "system" fn native_on_create_input_connection(
          initialSel={sel_start}..{sel_end}"
     );
 
-    let result = (|| -> Result<(), Error> {
-        for (field, value) in [
-            ("inputType", input_type),
-            ("imeOptions", ime_options),
-            ("initialSelStart", sel_start),
-            ("initialSelEnd", sel_end),
-        ] {
-            let r = env.set_field(&out_attrs, field, "I", JValue::Int(value));
-            check(&mut env, r)?;
-        }
-        // setInitialSurroundingText (API 30+) lets IMEs prime suggestions
-        // without a getTextBeforeCursor round-trip.
-        let sdk = {
-            let r = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I");
-            check(&mut env, r)?.i().map_err(jni_err)?
-        };
-        if sdk >= 30 {
-            let text = lock_editor(&session).state().text.clone();
-            let jtext = env.new_string(text).map_err(jni_err)?;
-            let r = env.call_method(
-                &out_attrs,
-                "setInitialSurroundingText",
-                "(Ljava/lang/CharSequence;)V",
-                &[JValue::Object(&jtext)],
-            );
-            check(&mut env, r)?;
-        }
-        Ok(())
-    })();
-    if let Err(e) = result {
-        error!("populating EditorInfo failed: {e}");
+    for (field, value) in [
+        (jni_str!("inputType"), input_type),
+        (jni_str!("imeOptions"), ime_options),
+        (jni_str!("initialSelStart"), sel_start),
+        (jni_str!("initialSelEnd"), sel_end),
+    ] {
+        let r = env.set_field(&out_attrs, field, jni_sig!("I"), JValue::Int(value));
+        check(env, r)?;
     }
+    // setInitialSurroundingText (API 30+) lets IMEs prime suggestions
+    // without a getTextBeforeCursor round-trip.
+    let sdk = {
+        let r = env.get_static_field(
+            jni_str!("android/os/Build$VERSION"),
+            jni_str!("SDK_INT"),
+            jni_sig!("I"),
+        );
+        check(env, r)?.i()?
+    };
+    if sdk >= 30 {
+        let text = lock_editor(&session).state().text.clone();
+        let jtext = env.new_string(text)?;
+        let r = env.call_method(
+            &out_attrs,
+            jni_str!("setInitialSurroundingText"),
+            jni_sig!("(Ljava/lang/CharSequence;)V"),
+            &[JValue::Object(&jtext)],
+        );
+        check(env, r)?;
+    }
+    Ok(())
 }
 
 /// Pushes `updateSelection` if the report changed since the last push, plus
 /// extracted-text and cursor-anchor updates for IMEs that monitor them.
 /// No-op inside a batch edit; `endBatchEdit` triggers the final push.
-pub(crate) fn push_selection_update(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+pub(crate) fn push_selection_update(env: &mut Env, session: &Arc<ActiveSession>) {
     let report = {
         let editor = lock_editor(session);
         if editor.in_batch() {
@@ -172,14 +174,14 @@ pub(crate) fn push_selection_update(env: &mut JNIEnv, session: &Arc<ActiveSessio
         *last = report;
     }
     let result = (|| -> Result<(), Error> {
-        let view = session.view.as_obj();
+        let view = &session.view;
         let activity = activity_of_view(env, view)?;
         let imm = input_method_manager(env, &activity)?;
         let (sel_start, sel_end, cand_start, cand_end) = report;
         let r = env.call_method(
             &imm,
-            "updateSelection",
-            "(Landroid/view/View;IIII)V",
+            jni_str!("updateSelection"),
+            jni_sig!("(Landroid/view/View;IIII)V"),
             &[
                 JValue::Object(view),
                 JValue::Int(sel_start),
@@ -206,7 +208,7 @@ pub(crate) fn push_selection_update(env: &mut JNIEnv, session: &Arc<ActiveSessio
 
 /// Builds an `android.view.inputmethod.ExtractedText` for the current state.
 fn build_extracted_text<'l>(
-    env: &mut JNIEnv<'l>,
+    env: &mut Env<'l>,
     session: &Arc<ActiveSession>,
 ) -> Result<JObject<'l>, Error> {
     let (text, sel_start, sel_end) = {
@@ -215,26 +217,30 @@ fn build_extracted_text<'l>(
         (editor.state().text.clone(), sel_start, sel_end)
     };
     let extracted = {
-        let r = env.new_object("android/view/inputmethod/ExtractedText", "()V", &[]);
+        let r = env.new_object(
+            jni_str!("android/view/inputmethod/ExtractedText"),
+            jni_sig!("()V"),
+            &[],
+        );
         check(env, r)?
     };
-    let jtext = env.new_string(&text).map_err(jni_err)?;
+    let jtext = env.new_string(&text)?;
     let r = env.set_field(
         &extracted,
-        "text",
-        "Ljava/lang/CharSequence;",
+        jni_str!("text"),
+        jni_sig!("Ljava/lang/CharSequence;"),
         JValue::Object(&jtext),
     );
     check(env, r)?;
     for (field, value) in [
-        ("startOffset", 0),
-        ("selectionStart", sel_start),
-        ("selectionEnd", sel_end),
-        ("flags", 0),
-        ("partialStartOffset", -1),
-        ("partialEndOffset", -1),
+        (jni_str!("startOffset"), 0),
+        (jni_str!("selectionStart"), sel_start),
+        (jni_str!("selectionEnd"), sel_end),
+        (jni_str!("flags"), 0),
+        (jni_str!("partialStartOffset"), -1),
+        (jni_str!("partialEndOffset"), -1),
     ] {
-        let r = env.set_field(&extracted, field, "I", JValue::Int(value));
+        let r = env.set_field(&extracted, field, jni_sig!("I"), JValue::Int(value));
         check(env, r)?;
     }
     Ok(extracted)
@@ -242,7 +248,7 @@ fn build_extracted_text<'l>(
 
 /// `imm.updateExtractedText(view, token, extracted)` while the IME monitors it
 /// (fullscreen extract mode mirrors the field through these updates).
-fn push_extracted_text(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+fn push_extracted_text(env: &mut Env, session: &Arc<ActiveSession>) {
     let token = {
         let monitor = session
             .extract_monitor
@@ -255,13 +261,13 @@ fn push_extracted_text(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
     };
     let result = (|| -> Result<(), Error> {
         let extracted = build_extracted_text(env, session)?;
-        let view = session.view.as_obj();
+        let view = &session.view;
         let activity = activity_of_view(env, view)?;
         let imm = input_method_manager(env, &activity)?;
         let r = env.call_method(
             &imm,
-            "updateExtractedText",
-            "(Landroid/view/View;ILandroid/view/inputmethod/ExtractedText;)V",
+            jni_str!("updateExtractedText"),
+            jni_sig!("(Landroid/view/View;ILandroid/view/inputmethod/ExtractedText;)V"),
             &[
                 JValue::Object(view),
                 JValue::Int(token),
@@ -280,7 +286,7 @@ fn push_extracted_text(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
 /// Builds a `CursorAnchorInfo` (selection, composing text, insertion-marker
 /// rect, window→screen matrix) and pushes it via `updateCursorAnchorInfo`.
 /// This is what makes CJK candidate windows track the caret.
-pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+pub(crate) fn push_cursor_anchor(env: &mut Env, session: &Arc<ActiveSession>) {
     let (sel_start, sel_end, compose, rect) = {
         let editor = lock_editor(session);
         let (sel_start, sel_end, ..) = editor.selection_report();
@@ -293,22 +299,28 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
     };
     let result = (|| -> Result<(), Error> {
         let builder = {
-            let r = env.new_object(BUILDER_CLASS, "()V", &[]);
+            let r = env.new_object(
+                jni_str!("android/view/inputmethod/CursorAnchorInfo$Builder"),
+                jni_sig!("()V"),
+                &[],
+            );
             check(env, r)?
         };
         let r = env.call_method(
             &builder,
-            "setSelectionRange",
-            format!("(II){BUILDER_TYPE}"),
+            jni_str!("setSelectionRange"),
+            jni_sig!("(II)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
             &[JValue::Int(sel_start), JValue::Int(sel_end)],
         );
         check(env, r)?;
         if let Some((compose_start, compose_text)) = compose {
-            let jtext = env.new_string(&compose_text).map_err(jni_err)?;
+            let jtext = env.new_string(&compose_text)?;
             let r = env.call_method(
                 &builder,
-                "setComposingText",
-                format!("(ILjava/lang/CharSequence;){BUILDER_TYPE}"),
+                jni_str!("setComposingText"),
+                jni_sig!(
+                    "(ILjava/lang/CharSequence;)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"
+                ),
                 &[JValue::Int(compose_start), JValue::Object(&jtext)],
             );
             check(env, r)?;
@@ -316,8 +328,8 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
         if let Some(rect) = rect {
             let r = env.call_method(
                 &builder,
-                "setInsertionMarkerLocation",
-                format!("(FFFFI){BUILDER_TYPE}"),
+                jni_str!("setInsertionMarkerLocation"),
+                jni_sig!("(FFFFI)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"),
                 &[
                     JValue::Float(rect.left),
                     JValue::Float(rect.top),
@@ -329,35 +341,39 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
             check(env, r)?;
         }
 
-        let view = session.view.as_obj();
+        let view = &session.view;
         // The rect is in window coordinates; the matrix maps to screen. Use
         // the root (decor) view's screen position as the window origin.
         let root = {
-            let r = env.call_method(view, "getRootView", "()Landroid/view/View;", &[]);
-            check(env, r)?.l().map_err(jni_err)?
+            let r = env.call_method(
+                view,
+                jni_str!("getRootView"),
+                jni_sig!("()Landroid/view/View;"),
+                &[],
+            );
+            check(env, r)?.l()?
         };
-        let location = env.new_int_array(2).map_err(jni_err)?;
+        let location = env.new_int_array(2)?;
         {
             let r = env.call_method(
                 &root,
-                "getLocationOnScreen",
-                "([I)V",
+                jni_str!("getLocationOnScreen"),
+                jni_sig!("([I)V"),
                 &[JValue::Object(&location)],
             );
             check(env, r)?;
         }
         let mut origin = [0i32; 2];
-        env.get_int_array_region(&location, 0, &mut origin)
-            .map_err(jni_err)?;
+        location.get_region(env, 0, &mut origin)?;
         let matrix = {
-            let r = env.new_object("android/graphics/Matrix", "()V", &[]);
+            let r = env.new_object(jni_str!("android/graphics/Matrix"), jni_sig!("()V"), &[]);
             check(env, r)?
         };
         {
             let r = env.call_method(
                 &matrix,
-                "setTranslate",
-                "(FF)V",
+                jni_str!("setTranslate"),
+                jni_sig!("(FF)V"),
                 &[
                     JValue::Float(origin[0] as f32),
                     JValue::Float(origin[1] as f32),
@@ -368,8 +384,10 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
         {
             let r = env.call_method(
                 &builder,
-                "setMatrix",
-                format!("(Landroid/graphics/Matrix;){BUILDER_TYPE}"),
+                jni_str!("setMatrix"),
+                jni_sig!(
+                    "(Landroid/graphics/Matrix;)Landroid/view/inputmethod/CursorAnchorInfo$Builder;"
+                ),
                 &[JValue::Object(&matrix)],
             );
             check(env, r)?;
@@ -378,18 +396,18 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
         let info = {
             let r = env.call_method(
                 &builder,
-                "build",
-                "()Landroid/view/inputmethod/CursorAnchorInfo;",
+                jni_str!("build"),
+                jni_sig!("()Landroid/view/inputmethod/CursorAnchorInfo;"),
                 &[],
             );
-            check(env, r)?.l().map_err(jni_err)?
+            check(env, r)?.l()?
         };
         let activity = activity_of_view(env, view)?;
         let imm = input_method_manager(env, &activity)?;
         let r = env.call_method(
             &imm,
-            "updateCursorAnchorInfo",
-            "(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V",
+            jni_str!("updateCursorAnchorInfo"),
+            jni_sig!("(Landroid/view/View;Landroid/view/inputmethod/CursorAnchorInfo;)V"),
             &[JValue::Object(view), JValue::Object(&info)],
         );
         check(env, r)?;
@@ -403,15 +421,15 @@ pub(crate) fn push_cursor_anchor(env: &mut JNIEnv, session: &Arc<ActiveSession>)
 
 /// `InputMethodManager.restartInput` — used when `set_state` changes the text
 /// structurally and the IME must re-query everything.
-pub(crate) fn restart_input(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
+pub(crate) fn restart_input(env: &mut Env, session: &Arc<ActiveSession>) {
     let result = (|| -> Result<(), Error> {
-        let view = session.view.as_obj();
+        let view = &session.view;
         let activity = activity_of_view(env, view)?;
         let imm = input_method_manager(env, &activity)?;
         let r = env.call_method(
             &imm,
-            "restartInput",
-            "(Landroid/view/View;)V",
+            jni_str!("restartInput"),
+            jni_sig!("(Landroid/view/View;)V"),
             &[JValue::Object(view)],
         );
         check(env, r)?;
@@ -423,18 +441,10 @@ pub(crate) fn restart_input(env: &mut JNIEnv, session: &Arc<ActiveSession>) {
     }
 }
 
-fn jstring_or_null(env: &mut JNIEnv, s: impl AsRef<str>) -> jstring {
-    match env.new_string(s.as_ref()) {
-        Ok(js) => js.into_raw(),
-        Err(e) => {
-            error!("allocating Java string failed: {e}");
-            std::ptr::null_mut()
-        }
-    }
-}
-
-fn read_jstring(env: &mut JNIEnv, s: &JString) -> String {
-    env.get_string(s).map(String::from).unwrap_or_else(|e| {
+/// Reads a string argument, degrading to empty (with a log) so the edit still
+/// reaches the state machine.
+fn read_jstring(env: &Env, s: &JString) -> String {
+    s.try_to_string(env).unwrap_or_else(|e| {
         error!("reading Java string failed: {e}");
         String::new()
     })
@@ -442,259 +452,255 @@ fn read_jstring(env: &mut JNIEnv, s: &JString) -> String {
 
 // --- getters -----------------------------------------------------------------
 
-pub(crate) extern "system" fn native_text_before_cursor(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_text_before_cursor<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     n: jint,
-) -> jstring {
+) -> Result<JString<'local>, Error> {
     let Some(session) = active_session() else {
-        return std::ptr::null_mut();
+        return Ok(JString::null());
     };
     let text = lock_editor(&session).text_before_cursor(n);
     trace!("getTextBeforeCursor({n}) → {text:?}");
-    jstring_or_null(&mut env, text)
+    Ok(env.new_string(text)?)
 }
 
-pub(crate) extern "system" fn native_text_after_cursor(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_text_after_cursor<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     n: jint,
-) -> jstring {
+) -> Result<JString<'local>, Error> {
     let Some(session) = active_session() else {
-        return std::ptr::null_mut();
+        return Ok(JString::null());
     };
     let text = lock_editor(&session).text_after_cursor(n);
     trace!("getTextAfterCursor({n}) → {text:?}");
-    jstring_or_null(&mut env, text)
+    Ok(env.new_string(text)?)
 }
 
-pub(crate) extern "system" fn native_selected_text(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jstring {
+pub(crate) fn native_selected_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+) -> Result<JString<'local>, Error> {
     let Some(session) = active_session() else {
-        return std::ptr::null_mut();
+        return Ok(JString::null());
     };
     let text = lock_editor(&session).selected_text();
     trace!("getSelectedText → {text:?}");
     match text {
-        Some(text) => jstring_or_null(&mut env, text),
-        None => std::ptr::null_mut(),
+        Some(text) => Ok(env.new_string(text)?),
+        None => Ok(JString::null()),
     }
 }
 
-pub(crate) extern "system" fn native_surrounding_text(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_surrounding_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     before: jint,
     after: jint,
-) -> jobject {
+) -> Result<JObject<'local>, Error> {
     let Some(session) = active_session() else {
-        return std::ptr::null_mut();
+        return Ok(JObject::null());
     };
     let (text, head, end, offset) = lock_editor(&session).surrounding_text(before, after);
-    trace!("getSurroundingText({before}, {after}) → {text:?} head={head} end={end} offset={offset}");
-    let result = (|| -> Result<jobject, Error> {
-        let jtext = env.new_string(&text).map_err(jni_err)?;
-        let r = env.new_object(
-            "android/view/inputmethod/SurroundingText",
-            "(Ljava/lang/CharSequence;III)V",
-            &[
-                JValue::Object(&jtext),
-                JValue::Int(head),
-                JValue::Int(end),
-                JValue::Int(offset),
-            ],
-        );
-        Ok(check(&mut env, r)?.into_raw())
-    })();
-    result.unwrap_or_else(|e| {
-        error!("building SurroundingText failed: {e}");
-        std::ptr::null_mut()
-    })
+    trace!(
+        "getSurroundingText({before}, {after}) → {text:?} head={head} end={end} offset={offset}"
+    );
+    let jtext = env.new_string(&text)?;
+    let r = env.new_object(
+        jni_str!("android/view/inputmethod/SurroundingText"),
+        jni_sig!("(Ljava/lang/CharSequence;III)V"),
+        &[
+            JValue::Object(&jtext),
+            JValue::Int(head),
+            JValue::Int(end),
+            JValue::Int(offset),
+        ],
+    );
+    check(env, r)
 }
 
-pub(crate) extern "system" fn native_cursor_caps_mode(
-    _env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_cursor_caps_mode<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
     req_modes: jint,
-) -> jint {
+) -> Result<jint, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(0);
     };
     let mode = lock_editor(&session).cursor_caps_mode(req_modes);
     trace!("getCursorCapsMode({req_modes:#x}) → {mode:#x}");
-    mode
+    Ok(mode)
 }
 
 // --- mutators ------------------------------------------------------------------
 
-pub(crate) extern "system" fn native_commit_text(
-    mut env: JNIEnv,
-    _class: JClass,
-    text: JString,
+pub(crate) fn native_commit_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
     new_cursor_position: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
-    let text = read_jstring(&mut env, &text);
+    let text = read_jstring(env, &text);
     let ok = lock_editor(&session).commit_text(&text, new_cursor_position);
     trace!("commitText({text:?}, {new_cursor_position}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_set_composing_text(
-    mut env: JNIEnv,
-    _class: JClass,
-    text: JString,
+pub(crate) fn native_set_composing_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    text: JString<'local>,
     new_cursor_position: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
-    let text = read_jstring(&mut env, &text);
+    let text = read_jstring(env, &text);
     let ok = lock_editor(&session).set_composing_text(&text, new_cursor_position);
     trace!("setComposingText({text:?}, {new_cursor_position}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_set_composing_region(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_set_composing_region<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     start: jint,
     end: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).set_composing_region(start, end);
     trace!("setComposingRegion({start}, {end}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_finish_composing_text(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
+pub(crate) fn native_finish_composing_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).finish_composing_text();
     trace!("finishComposingText → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_delete_surrounding_text(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_delete_surrounding_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     before: jint,
     after: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).delete_surrounding_text(before, after);
     trace!("deleteSurroundingText({before}, {after}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_delete_surrounding_text_in_code_points(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_delete_surrounding_text_in_code_points<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     before: jint,
     after: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).delete_surrounding_text_in_code_points(before, after);
     trace!("deleteSurroundingTextInCodePoints({before}, {after}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_set_selection(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_set_selection<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     start: jint,
     end: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).set_selection(start, end);
     trace!("setSelection({start}, {end}) → {ok}");
-    push_selection_update(&mut env, &session);
-    ok.into()
+    push_selection_update(env, &session);
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_perform_editor_action(
-    _env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_perform_editor_action<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
     action_code: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).perform_editor_action(action_code);
     trace!("performEditorAction({action_code}) → {ok}");
-    ok.into()
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_send_key_event(
-    _env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_send_key_event<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
     key_code: jint,
     action: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).send_key_event(key_code, action);
     trace!("sendKeyEvent(keyCode={key_code}, action={action}) → {ok}");
-    ok.into()
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_begin_batch_edit(
-    _env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
+pub(crate) fn native_begin_batch_edit<'local>(
+    _env: &mut Env<'local>,
+    _class: JClass<'local>,
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let ok = lock_editor(&session).begin_batch_edit();
     trace!("beginBatchEdit → {ok}");
-    ok.into()
+    Ok(ok)
 }
 
-pub(crate) extern "system" fn native_end_batch_edit(
-    mut env: JNIEnv,
-    _class: JClass,
-) -> jboolean {
+pub(crate) fn native_end_batch_edit<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let still_open = lock_editor(&session).end_batch_edit();
     trace!("endBatchEdit → {still_open}");
     // The closing bracket releases the suppressed selection report.
-    push_selection_update(&mut env, &session);
-    still_open.into()
+    push_selection_update(env, &session);
+    Ok(still_open)
 }
 
-pub(crate) extern "system" fn native_get_extracted_text(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_get_extracted_text<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     token: jint,
     flags: jint,
-) -> jobject {
+) -> Result<JObject<'local>, Error> {
     let Some(session) = active_session() else {
-        return std::ptr::null_mut();
+        return Ok(JObject::null());
     };
     let monitor = flags & GET_EXTRACTED_TEXT_MONITOR != 0;
     trace!("getExtractedText(token={token}, flags={flags:#x}) monitor={monitor}");
@@ -702,22 +708,16 @@ pub(crate) extern "system" fn native_get_extracted_text(
         .extract_monitor
         .lock()
         .unwrap_or_else(|e| e.into_inner()) = monitor.then_some(token);
-    match build_extracted_text(&mut env, &session) {
-        Ok(extracted) => extracted.into_raw(),
-        Err(e) => {
-            error!("building ExtractedText failed: {e}");
-            std::ptr::null_mut()
-        }
-    }
+    build_extracted_text(env, &session)
 }
 
-pub(crate) extern "system" fn native_request_cursor_updates(
-    mut env: JNIEnv,
-    _class: JClass,
+pub(crate) fn native_request_cursor_updates<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
     cursor_update_mode: jint,
-) -> jboolean {
+) -> Result<bool, Error> {
     let Some(session) = active_session() else {
-        return 0;
+        return Ok(false);
     };
     let monitor = cursor_update_mode & CURSOR_UPDATE_MONITOR != 0;
     let immediate = cursor_update_mode & CURSOR_UPDATE_IMMEDIATE != 0;
@@ -735,16 +735,17 @@ pub(crate) extern "system" fn native_request_cursor_updates(
         .unwrap_or_else(|e| e.into_inner())
         .is_some();
     if (immediate || monitor) && have_rect {
-        push_cursor_anchor(&mut env, &session);
+        push_cursor_anchor(env, &session);
     }
-    1
+    Ok(true)
 }
 
-pub(crate) extern "system" fn native_unhandled(
-    mut env: JNIEnv,
-    _class: JClass,
-    method: JString,
-) {
-    let method = read_jstring(&mut env, &method);
+pub(crate) fn native_unhandled<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    method: JString<'local>,
+) -> Result<(), Error> {
+    let method = read_jstring(env, &method);
     trace!("InputConnection.{method}: not modeled, default reply");
+    Ok(())
 }

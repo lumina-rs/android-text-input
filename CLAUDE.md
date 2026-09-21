@@ -36,7 +36,7 @@ consumed by engines, useful to anyone.
 ├──────────────────────────────────────────────────────┤
 │ Rust API: TextInputSession, EditorState, InputEvent  │
 ├──────────────────────────────────────────────────────┤
-│ JNI bridge (jni + ndk-context; RegisterNatives)      │
+│ JNI bridge (jni 0.22 + android-activity)             │
 ├──────────────────────────────────────────────────────┤
 │ Embedded DEX: TextInputView + InputConnection shim   │
 │ (Java, compiled by build.rs, loaded at runtime via   │
@@ -55,9 +55,11 @@ Core design decisions (rationale in `docs/IMPLEMENTATION_PLAN.md`):
 2. **Event-shaped, not sync-shaped.** We deliberately do NOT subclass
    `BaseInputConnection` with an `Editable` and diff it — that would reproduce
    GameTextInput's shadow-buffer model, which is the thing this crate exists to avoid.
-3. **Activity-flavor-agnostic.** The activity handle comes from `ndk-context`; the
-   crate works under NativeActivity, GameActivity, or a custom activity. No dependency
-   on `android-activity` itself.
+3. **The activity comes from `android-activity`.** `TextInputSession::begin` and
+   `self_test` take `&AndroidApp`, so the crate works under either of its backends
+   (NativeActivity or GameActivity); the app picks the backend feature. A custom
+   activity outside android-activity is not supported: turning a raw activity pointer
+   into a JNI object is `unsafe`, and the crate exports no `unsafe fn`.
 4. **UI-thread discipline.** View attachment, focus, and IMM calls run on the Android
    main thread (posted via the Java helper). InputConnection callbacks arrive on the
    main thread; getters must return without blocking on app logic.
@@ -70,7 +72,7 @@ Core design decisions (rationale in `docs/IMPLEMENTATION_PLAN.md`):
 - Target: `aarch64-linux-android` (check), physical device or emulator (verify).
 
 ```bash
-cargo check --target aarch64-linux-android      # compile check (CI gate)
+cargo clippy --target aarch64-linux-android --features android-activity/native-activity  # CI gate
 cargo test                                       # host-side unit tests (state machine)
 # Harness app: see harness/README.md — install, then `adb logcat -s TextInputHarness`
 ```
@@ -79,8 +81,11 @@ cargo test                                       # host-side unit tests (state m
 
 - **No panicking APIs.** Return `Option`/`Result` on anything caller-triggerable. JNI
   failures on the callback path log and degrade; they never abort.
-- **Unsafe is quarantined.** Only the JNI bridge module may contain `unsafe`; the state
-  machine and public API are `#![deny(unsafe_code)]`-clean by construction.
+- **One `unsafe` call, no `unsafe` API.** `unsafe_code = "deny"` crate-wide; the single
+  exception is `dex::activity_of` turning `AndroidApp::activity_as_ptr()` into a JNI
+  object, under android-activity's documented validity contract. Natives are declared
+  with jni's `bind_java_type!`, which type-checks each Rust implementation against its
+  Java signature and registers it — never hand-written `RegisterNatives` pointers.
 - **The editor state machine is a pure, host-testable module.** Every
   InputConnection semantics decision (compose-region edge cases, batch edits, code-point
   vs UTF-16 deletes) gets a unit test that runs on the host — on-device testing is for

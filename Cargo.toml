@@ -2,7 +2,7 @@
 name = "android-text-input"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.75"
+rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/android-text-input"
 description = "Soft-keyboard text input for self-rendered Android apps: the editor side of the input-method framework, exposed as an event-shaped Rust API."
@@ -12,12 +12,20 @@ categories = ["os", "api-bindings"]
 [dependencies]
 log = "0.4"
 
+# android-activity supplies the Activity (`AndroidApp`); the app, not this
+# crate, picks its NativeActivity or GameActivity backend feature. 0.6.1 is the
+# first release on jni 0.22, which `JavaVM::singleton()` needs shared with us.
 [target.'cfg(target_os = "android")'.dependencies]
-jni = "0.21"
-ndk-context = "0.1"
+android-activity = "0.6.1"
+jni = "0.22.4"
 
 [workspace]
 members = ["."]
 # The harness is Android-only (cdylib + android-activity); building it as part of
 # the host workspace would fail, so it is a standalone crate.
 exclude = ["harness"]
+
+[lints.rust]
+# The one `unsafe` call (turning android-activity's raw Activity reference into
+# a JNI object) carries a local `#[allow]`; everything else is safe code.
+unsafe_code = "deny"

@@ -7,8 +7,6 @@
 //! and an index that would land inside a code point floors to the nearest
 //! boundary below (a buggy IME must not be able to corrupt state).
 
-#![deny(unsafe_code)]
-
 /// Length of `s` in UTF-16 code units.
 pub(crate) fn utf16_len(s: &str) -> usize {
     s.chars().map(char::len_utf16).sum()

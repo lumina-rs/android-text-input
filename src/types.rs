@@ -7,8 +7,6 @@
 //! `EditorState` and applies every event in order (see [`EditorState::apply`])
 //! reproduces the crate's state exactly, with no inference required.
 
-#![deny(unsafe_code)]
-
 use std::ops::Range;
 
 use crate::utf16::floor_char_boundary;

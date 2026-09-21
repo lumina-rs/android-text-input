@@ -7,26 +7,25 @@
 //! the view is not yet attached/focused/window-focused, so it is retried a few
 //! times off the main looper before we give up — with logs either way.
 //!
-//! Activity discovery: `ndk-context` registers a `Context`, which is the
-//! `Activity` under NativeActivity-style glue but the `Application` under
-//! `android-activity` — so [`TextInputSession::begin_with_activity`] exists for
-//! consumers to hand us the activity directly. After `begin`, the activity is
-//! always re-derived from `view.getContext()`, never cached, so an activity
+//! The activity comes from the caller's `AndroidApp` at `begin`. After that it
+//! is always re-derived from `view.getContext()`, never cached, so an activity
 //! recreation can't leave us holding a dead handle.
 
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use jni::objects::{GlobalRef, JClass, JObject, JValue};
-use jni::sys::{jboolean, jint};
-use jni::JNIEnv;
+use android_activity::AndroidApp;
+use jni::objects::{JClass, JObject, JValue};
+use jni::refs::{Global, LoaderContext, Reference as _};
+use jni::sys::jint;
+use jni::{jni_sig, jni_str, Env};
 use log::{error, trace, warn};
 
 use crate::editor::Editor;
 use crate::types::{EditorConfig, EditorState, InputEvent, Rect};
 use crate::Error;
 
-use super::dex::{android_handles, check, class_of, jni_err, shim};
+use super::dex::{activity_of, check, java_vm, load_shim, TextInputView};
 use super::input_connection::{push_cursor_anchor, push_selection_update, restart_input};
 use super::main_thread::{post_task, run_on_main, Task};
 
@@ -40,7 +39,7 @@ const SHOW_RETRY_DELAY_MILLIS: i64 = 100;
 /// Everything the currently active session shares with the JNI callbacks.
 pub(crate) struct ActiveSession {
     /// The attached `TextInputView`.
-    pub view: GlobalRef,
+    pub view: Global<JObject<'static>>,
     /// The state machine; the InputConnection natives apply IME edits here.
     pub editor: Mutex<Editor>,
     /// Session keyboard configuration, read by `onCreateInputConnection`.
@@ -86,65 +85,29 @@ pub struct TextInputSession {
 }
 
 impl TextInputSession {
-    /// Attaches the hidden input view, focuses it, and asks the IME to show
-    /// the soft keyboard configured per `config`, editing `initial`.
-    ///
-    /// Uses the `Context` registered with `ndk-context`, which must be an
-    /// `Activity` (true under NativeActivity glue and most custom activities).
-    /// Under `android-activity` — which registers the `Application` — this
-    /// returns [`Error::NotAnActivity`]; use
-    /// [`begin_with_activity`](Self::begin_with_activity) there.
+    /// Attaches the hidden input view to `app`'s activity, focuses it, and
+    /// asks the IME to show the soft keyboard configured per `config`, editing
+    /// `initial`.
     ///
     /// May be called from any thread; the work runs on the Android main thread
     /// (synchronously when the caller *is* the main thread, else posted+awaited).
-    pub fn begin(config: EditorConfig, initial: EditorState) -> Result<Self, Error> {
-        let shared = run_on_main(move |env| {
-            let context = android_handles()?.context_object();
-            let is_activity = env
-                .is_instance_of(&context, "android/app/Activity")
-                .map_err(jni_err)?;
-            if !is_activity {
-                return Err(Error::NotAnActivity);
-            }
-            begin_on_main(env, &context, config, initial)
-        })?;
-        Ok(Self { shared, ended: false })
-    }
-
-    /// Like [`begin`](Self::begin), but with the `android.app.Activity`
-    /// supplied by the caller as a raw JNI reference — e.g.
-    /// `android_activity::AndroidApp::activity_as_ptr()`.
-    ///
-    /// # Safety
-    ///
-    /// `activity` must be a valid JNI reference (local or global) to an
-    /// `android.app.Activity`, valid for the duration of this call. The crate
-    /// takes its own global reference; the caller's reference is not retained.
-    pub unsafe fn begin_with_activity(
-        activity: *mut std::ffi::c_void,
+    pub fn begin(
+        app: &AndroidApp,
         config: EditorConfig,
         initial: EditorState,
     ) -> Result<Self, Error> {
-        if activity.is_null() {
-            return Err(Error::Jni("begin_with_activity: null activity".into()));
-        }
-        let handles = android_handles()?;
-        let mut env = handles.vm.attach_current_thread().map_err(jni_err)?;
-        // Snapshot to our own global ref while the caller's guarantee holds;
-        // the ref then stays valid for the posted main-thread work.
-        let activity = unsafe { JObject::from_raw(activity.cast()) };
-        let is_activity = env
-            .is_instance_of(&activity, "android/app/Activity")
-            .map_err(jni_err)?;
-        if !is_activity {
-            return Err(Error::NotAnActivity);
-        }
-        let activity = env.new_global_ref(&activity).map_err(jni_err)?;
-        drop(env);
-
-        let shared =
-            run_on_main(move |env| begin_on_main(env, activity.as_obj(), config, initial))?;
-        Ok(Self { shared, ended: false })
+        // Load the shim through the activity's class loader before the first
+        // main-thread hop, which needs it; later posts find it cached.
+        let activity = java_vm()?.attach_current_thread(|env| -> Result<_, Error> {
+            let activity = activity_of(env, app)?;
+            load_shim(env, &activity)?;
+            Ok(activity)
+        })?;
+        let shared = run_on_main(move |env| begin_on_main(env, &activity, config, initial))?;
+        Ok(Self {
+            shared,
+            ended: false,
+        })
     }
 
     /// Drains the edit operations the IME performed since the last call, in
@@ -177,8 +140,7 @@ impl TextInputSession {
                 *shared
                     .last_reported
                     .lock()
-                    .unwrap_or_else(|e| e.into_inner()) =
-                    lock_editor(&shared).selection_report();
+                    .unwrap_or_else(|e| e.into_inner()) = lock_editor(&shared).selection_report();
                 restart_input(env, &shared);
             } else {
                 push_selection_update(env, &shared);
@@ -222,8 +184,8 @@ impl TextInputSession {
             return;
         }
         self.ended = true;
-        let view = self.shared.view.clone();
-        let result = run_on_main(move |env| end_on_main(env, view.as_obj()));
+        let shared = self.shared.clone();
+        let result = run_on_main(move |env| end_on_main(env, &shared.view));
         if let Err(e) = result {
             // Session teardown is best-effort by contract; degrade to a log.
             error!("ending text-input session failed: {e}");
@@ -238,7 +200,7 @@ impl Drop for TextInputSession {
 }
 
 fn begin_on_main(
-    env: &mut JNIEnv,
+    env: &mut Env,
     activity: &JObject,
     config: EditorConfig,
     initial: EditorState,
@@ -248,11 +210,11 @@ fn begin_on_main(
         return Err(Error::SessionActive);
     }
 
-    let shim = shim(env, activity)?;
     let view = {
+        let class = TextInputView::lookup_class(env, &LoaderContext::None)?;
         let r = env.new_object(
-            class_of(&shim.view),
-            "(Landroid/content/Context;)V",
+            &*class,
+            jni_sig!("(Landroid/content/Context;)V"),
             &[JValue::Object(activity)],
         );
         check(env, r)?
@@ -260,7 +222,7 @@ fn begin_on_main(
 
     let editor = Editor::new(initial);
     let session = Arc::new(ActiveSession {
-        view: env.new_global_ref(&view).map_err(jni_err)?,
+        view: env.new_global_ref(&view)?,
         last_reported: Mutex::new(editor.selection_report()),
         editor: Mutex::new(editor),
         config,
@@ -277,8 +239,8 @@ fn begin_on_main(
         let content = content_view(env, activity)?;
         let params = {
             let r = env.new_object(
-                "android/view/ViewGroup$LayoutParams",
-                "(II)V",
+                jni_str!("android/view/ViewGroup$LayoutParams"),
+                jni_sig!("(II)V"),
                 &[JValue::Int(1), JValue::Int(1)],
             );
             check(env, r)?
@@ -286,8 +248,8 @@ fn begin_on_main(
         {
             let r = env.call_method(
                 &content,
-                "addView",
-                "(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V",
+                jni_str!("addView"),
+                jni_sig!("(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V"),
                 &[JValue::Object(&view), JValue::Object(&params)],
             );
             check(env, r)?;
@@ -304,15 +266,13 @@ fn begin_on_main(
     Ok(session)
 }
 
-fn end_on_main(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
+fn end_on_main(env: &mut Env, view: &JObject) -> Result<(), Error> {
     // Clear the active slot first so queued retries and stale InputConnection
     // calls see the session dead.
     {
         let mut active = active_slot();
         let same = match active.as_ref() {
-            Some(current) => env
-                .is_same_object(current.view.as_obj(), view)
-                .map_err(jni_err)?,
+            Some(current) => env.is_same_object(&current.view, view)?,
             None => false,
         };
         if same {
@@ -323,8 +283,13 @@ fn end_on_main(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
     let activity = activity_of_view(env, view)?;
 
     let window_token = {
-        let r = env.call_method(view, "getWindowToken", "()Landroid/os/IBinder;", &[]);
-        check(env, r)?.l().map_err(jni_err)?
+        let r = env.call_method(
+            view,
+            jni_str!("getWindowToken"),
+            jni_sig!("()Landroid/os/IBinder;"),
+            &[],
+        );
+        check(env, r)?.l()?
     };
     if window_token.is_null() {
         trace!("hideSoftInputFromWindow skipped: view has no window token");
@@ -333,25 +298,25 @@ fn end_on_main(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
         let hidden = {
             let r = env.call_method(
                 &imm,
-                "hideSoftInputFromWindow",
-                "(Landroid/os/IBinder;I)Z",
+                jni_str!("hideSoftInputFromWindow"),
+                jni_sig!("(Landroid/os/IBinder;I)Z"),
                 &[JValue::Object(&window_token), JValue::Int(0)],
             );
-            check(env, r)?.z().map_err(jni_err)?
+            check(env, r)?.z()?
         };
         trace!("hideSoftInputFromWindow → {hidden}");
     }
 
     {
-        let r = env.call_method(view, "clearFocus", "()V", &[]);
+        let r = env.call_method(view, jni_str!("clearFocus"), jni_sig!("()V"), &[]);
         check(env, r)?;
     }
     let content = content_view(env, &activity)?;
     {
         let r = env.call_method(
             &content,
-            "removeView",
-            "(Landroid/view/View;)V",
+            jni_str!("removeView"),
+            jni_sig!("(Landroid/view/View;)V"),
             &[JValue::Object(view)],
         );
         check(env, r)?;
@@ -362,12 +327,17 @@ fn end_on_main(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
 
 /// The activity the view was constructed with: `view.getContext()`.
 pub(crate) fn activity_of_view<'l>(
-    env: &mut JNIEnv<'l>,
+    env: &mut Env<'l>,
     view: &JObject,
 ) -> Result<JObject<'l>, Error> {
     let context = {
-        let r = env.call_method(view, "getContext", "()Landroid/content/Context;", &[]);
-        check(env, r)?.l().map_err(jni_err)?
+        let r = env.call_method(
+            view,
+            jni_str!("getContext"),
+            jni_sig!("()Landroid/content/Context;"),
+            &[],
+        );
+        check(env, r)?.l()?
     };
     if context.is_null() {
         return Err(Error::Jni("view has no context".into()));
@@ -376,15 +346,15 @@ pub(crate) fn activity_of_view<'l>(
 }
 
 /// `activity.findViewById(android.R.id.content)`.
-fn content_view<'l>(env: &mut JNIEnv<'l>, activity: &JObject) -> Result<JObject<'l>, Error> {
+fn content_view<'l>(env: &mut Env<'l>, activity: &JObject) -> Result<JObject<'l>, Error> {
     let content = {
         let r = env.call_method(
             activity,
-            "findViewById",
-            "(I)Landroid/view/View;",
+            jni_str!("findViewById"),
+            jni_sig!("(I)Landroid/view/View;"),
             &[JValue::Int(ANDROID_R_ID_CONTENT)],
         );
-        check(env, r)?.l().map_err(jni_err)?
+        check(env, r)?.l()?
     };
     if content.is_null() {
         return Err(Error::Jni(
@@ -396,18 +366,18 @@ fn content_view<'l>(env: &mut JNIEnv<'l>, activity: &JObject) -> Result<JObject<
 
 /// `activity.getSystemService("input_method")`.
 pub(crate) fn input_method_manager<'l>(
-    env: &mut JNIEnv<'l>,
+    env: &mut Env<'l>,
     activity: &JObject,
 ) -> Result<JObject<'l>, Error> {
-    let service_name = env.new_string("input_method").map_err(jni_err)?;
+    let service_name = env.new_string("input_method")?;
     let imm = {
         let r = env.call_method(
             activity,
-            "getSystemService",
-            "(Ljava/lang/String;)Ljava/lang/Object;",
+            jni_str!("getSystemService"),
+            jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[JValue::Object(&service_name)],
         );
-        check(env, r)?.l().map_err(jni_err)?
+        check(env, r)?.l()?
     };
     if imm.is_null() {
         return Err(Error::Jni("InputMethodManager service unavailable".into()));
@@ -415,10 +385,10 @@ pub(crate) fn input_method_manager<'l>(
     Ok(imm)
 }
 
-fn request_focus(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
+fn request_focus(env: &mut Env, view: &JObject) -> Result<(), Error> {
     let focused = {
-        let r = env.call_method(view, "requestFocus", "()Z", &[]);
-        check(env, r)?.z().map_err(jni_err)?
+        let r = env.call_method(view, jni_str!("requestFocus"), jni_sig!("()Z"), &[]);
+        check(env, r)?.z()?
     };
     trace!("requestFocus → {focused}");
     if !focused {
@@ -431,7 +401,7 @@ fn request_focus(env: &mut JNIEnv, view: &JObject) -> Result<(), Error> {
 /// false — the classic silent failure when the view is not yet attached,
 /// focused, and window-focused (android-activity #44).
 fn show_soft_input(
-    env: &mut JNIEnv,
+    env: &mut Env,
     activity: &JObject,
     view: &JObject,
     attempt: u32,
@@ -440,11 +410,11 @@ fn show_soft_input(
     let shown = {
         let r = env.call_method(
             &imm,
-            "showSoftInput",
-            "(Landroid/view/View;I)Z",
+            jni_str!("showSoftInput"),
+            jni_sig!("(Landroid/view/View;I)Z"),
             &[JValue::Object(view), JValue::Int(0)],
         );
-        check(env, r)?.z().map_err(jni_err)?
+        check(env, r)?.z()?
     };
     trace!("showSoftInput → {shown} (attempt {attempt}/{SHOW_RETRIES})");
     if shown {
@@ -455,12 +425,12 @@ fn show_soft_input(
         return Ok(());
     }
 
-    let view_ref = env.new_global_ref(view).map_err(jni_err)?;
+    let view_ref = env.new_global_ref(view)?;
     let retry: Task = Box::new(move |env| {
         // The session may have ended (or been replaced) while we were queued.
         let still_active = match active_session() {
             Some(current) => env
-                .is_same_object(current.view.as_obj(), view_ref.as_obj())
+                .is_same_object(&current.view, &view_ref)
                 .unwrap_or(false),
             None => false,
         };
@@ -469,9 +439,9 @@ fn show_soft_input(
             return;
         }
         let result = (|| {
-            let activity = activity_of_view(env, view_ref.as_obj())?;
-            request_focus(env, view_ref.as_obj())?;
-            show_soft_input(env, &activity, view_ref.as_obj(), attempt + 1)
+            let activity = activity_of_view(env, &view_ref)?;
+            request_focus(env, &view_ref)?;
+            show_soft_input(env, &activity, &view_ref, attempt + 1)
         })();
         if let Err(e) = result {
             error!("showSoftInput retry failed: {e}");
@@ -484,26 +454,20 @@ fn show_soft_input(
 /// Bound to `TextInputView.nativeWindowFocusChanged`; arrives on the main
 /// thread. On focus regain with a live session, re-take focus and re-show the
 /// keyboard (the IME dismisses across app switches; the session survives).
-pub(crate) extern "system" fn native_window_focus_changed(
-    mut env: JNIEnv,
-    _class: JClass,
-    has_focus: jboolean,
-) {
-    let has_focus = has_focus != 0;
+pub(crate) fn native_window_focus_changed<'local>(
+    env: &mut Env<'local>,
+    _class: JClass<'local>,
+    has_focus: bool,
+) -> Result<(), Error> {
     trace!("window focus changed: has_focus={has_focus}");
     if !has_focus {
-        return;
+        return Ok(());
     }
     let Some(session) = active_session() else {
-        return;
+        return Ok(());
     };
-    let result = (|| {
-        let view = session.view.as_obj();
-        let activity = activity_of_view(&mut env, view)?;
-        request_focus(&mut env, view)?;
-        show_soft_input(&mut env, &activity, view, 1)
-    })();
-    if let Err(e) = result {
-        error!("re-showing keyboard after focus regain failed: {e}");
-    }
+    let view = &session.view;
+    let activity = activity_of_view(env, view)?;
+    request_focus(env, view)?;
+    show_soft_input(env, &activity, view, 1)
 }
