@@ -1,4 +1,4 @@
-# Claude Code Context for android-text-input
+# Agent Context for android-text-input
 
 `android-text-input` is a **standalone Rust crate** providing soft-keyboard text input
 for self-rendered Android apps — the apps that have no `EditText` and therefore nothing

@@ -1,6 +1,6 @@
 //! Main-thread dispatch: run Rust closures on the Android main looper.
 //!
-//! UI-thread discipline (see CLAUDE.md): view attachment, focus, and IMM calls
+//! UI-thread discipline (see AGENTS.md): view attachment, focus, and IMM calls
 //! must run on the main thread, but `begin`/`end`/`set_state` may be called
 //! from any thread. Rather than putting the main-thread work in Java,
 //! `TextInputHelper.postTask` posts an opaque token to the main `Handler` and

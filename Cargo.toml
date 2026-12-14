@@ -13,7 +13,7 @@ categories = ["os", "api-bindings"]
 exclude = [
     ".claude/",
     ".github/",
-    "CLAUDE.md",
+    "AGENTS.md",
     "docs/",
     "harness/",
 ]
