@@ -10,9 +10,12 @@
 use std::sync::OnceLock;
 
 use android_activity::AndroidApp;
+use jni::descriptors::Desc;
 use jni::errors::LogErrorAndDefault;
-use jni::objects::{JClassLoader, JObject, JString, JValue};
+use jni::objects::{JByteArray, JClass, JClassLoader, JObject, JString, JValue, JValueOwned};
 use jni::refs::{Global, LoaderContext};
+use jni::signature::{FieldSignature, MethodSignature};
+use jni::strings::JNIStr;
 use jni::sys::jlong;
 use jni::{bind_java_type, jni_sig, jni_str, Env, JavaVM};
 use log::trace;
@@ -197,6 +200,153 @@ fn describe_exception(env: &mut Env) -> String {
     described.unwrap_or_else(|| "unknown (toString failed)".into())
 }
 
+/// Checked JNI call wrappers on [`Env`] that route every result through
+/// [`check`], capturing and clearing any pending Java exception.
+pub(crate) trait JniEnvExt<'local> {
+    fn call_method_checked<'other_local, 'sig, 'sig_args, O, N, S>(
+        &mut self,
+        obj: O,
+        name: N,
+        sig: S,
+        args: &[JValue],
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        O: AsRef<JObject<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>;
+
+    fn call_static_method_checked<'other_local, 'sig, 'sig_args, C, N, S>(
+        &mut self,
+        class: C,
+        name: N,
+        sig: S,
+        args: &[JValue],
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>;
+
+    fn new_object_checked<'other_local, 'sig, 'sig_args, C, S>(
+        &mut self,
+        class: C,
+        ctor_sig: S,
+        ctor_args: &[JValue],
+    ) -> Result<JObject<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>;
+
+    fn set_field_checked<'other_local, 'sig, O, N, S>(
+        &mut self,
+        obj: O,
+        name: N,
+        sig: S,
+        value: JValue,
+    ) -> Result<(), Error>
+    where
+        O: AsRef<JObject<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<FieldSignature<'sig>>;
+
+    fn get_static_field_checked<'other_local, 'sig, C, N, S>(
+        &mut self,
+        class: C,
+        name: N,
+        sig: S,
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<FieldSignature<'sig>>;
+
+    fn byte_array_from_slice_checked(&mut self, buf: &[u8]) -> Result<JByteArray<'local>, Error>;
+}
+
+impl<'local> JniEnvExt<'local> for Env<'local> {
+    fn call_method_checked<'other_local, 'sig, 'sig_args, O, N, S>(
+        &mut self,
+        obj: O,
+        name: N,
+        sig: S,
+        args: &[JValue],
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        O: AsRef<JObject<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>,
+    {
+        let r = self.call_method(obj, name, sig, args);
+        check(self, r)
+    }
+
+    fn call_static_method_checked<'other_local, 'sig, 'sig_args, C, N, S>(
+        &mut self,
+        class: C,
+        name: N,
+        sig: S,
+        args: &[JValue],
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>,
+    {
+        let r = self.call_static_method(class, name, sig, args);
+        check(self, r)
+    }
+
+    fn new_object_checked<'other_local, 'sig, 'sig_args, C, S>(
+        &mut self,
+        class: C,
+        ctor_sig: S,
+        ctor_args: &[JValue],
+    ) -> Result<JObject<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        S: AsRef<MethodSignature<'sig, 'sig_args>>,
+    {
+        let r = self.new_object(class, ctor_sig, ctor_args);
+        check(self, r)
+    }
+
+    fn set_field_checked<'other_local, 'sig, O, N, S>(
+        &mut self,
+        obj: O,
+        name: N,
+        sig: S,
+        value: JValue,
+    ) -> Result<(), Error>
+    where
+        O: AsRef<JObject<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<FieldSignature<'sig>>,
+    {
+        let r = self.set_field(obj, name, sig, value);
+        check(self, r)
+    }
+
+    fn get_static_field_checked<'other_local, 'sig, C, N, S>(
+        &mut self,
+        class: C,
+        name: N,
+        sig: S,
+    ) -> Result<JValueOwned<'local>, Error>
+    where
+        C: Desc<'local, JClass<'other_local>>,
+        N: AsRef<JNIStr>,
+        S: AsRef<FieldSignature<'sig>>,
+    {
+        let r = self.get_static_field(class, name, sig);
+        check(self, r)
+    }
+
+    fn byte_array_from_slice_checked(&mut self, buf: &[u8]) -> Result<JByteArray<'local>, Error> {
+        let r = self.byte_array_from_slice(buf);
+        check(self, r)
+    }
+}
+
 /// Loads the embedded DEX through `context`'s class loader and registers the
 /// shim's natives, once per process. Idempotent and safe to race: the bindings
 /// keep a single winner.
@@ -232,38 +382,30 @@ fn dex_class_loader<'l>(env: &mut Env<'l>, context: &JObject) -> Result<JClassLo
     // Copy the DEX into a Java heap buffer. A direct ByteBuffer over the static
     // bytes would avoid the copy but requires aliasing a &'static as *mut; the
     // shim is a few KB, so the copy is the sound and cheap choice.
-    let dex_array = {
-        let r = env.byte_array_from_slice(DEX_BYTES);
-        check(env, r)?
-    };
-    let dex_buffer = {
-        let r = env.call_static_method(
+    let dex_array = env.byte_array_from_slice_checked(DEX_BYTES)?;
+    let dex_buffer = env
+        .call_static_method_checked(
             jni_str!("java/nio/ByteBuffer"),
             jni_str!("wrap"),
             jni_sig!("([B)Ljava/nio/ByteBuffer;"),
             &[JValue::Object(&dex_array)],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
 
-    let parent_loader = {
-        let r = env.call_method(
+    let parent_loader = env
+        .call_method_checked(
             context,
             jni_str!("getClassLoader"),
             jni_sig!("()Ljava/lang/ClassLoader;"),
             &[],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
 
-    let loader = {
-        let r = env.new_object(
-            jni_str!("dalvik/system/InMemoryDexClassLoader"),
-            jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
-            &[JValue::Object(&dex_buffer), JValue::Object(&parent_loader)],
-        );
-        check(env, r)?
-    };
+    let loader = env.new_object_checked(
+        jni_str!("dalvik/system/InMemoryDexClassLoader"),
+        jni_sig!("(Ljava/nio/ByteBuffer;Ljava/lang/ClassLoader;)V"),
+        &[JValue::Object(&dex_buffer), JValue::Object(&parent_loader)],
+    )?;
     Ok(env.cast_local::<JClassLoader>(loader)?)
 }
 

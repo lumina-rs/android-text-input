@@ -22,7 +22,7 @@ use log::{error, trace};
 
 use crate::Error;
 
-use super::dex::{check, ensure_shim_loaded, java_vm, TextInputHelper};
+use super::dex::{check, ensure_shim_loaded, java_vm, JniEnvExt, TextInputHelper};
 
 /// A closure posted to the main thread. Receives an env attached to the main
 /// thread. A panic is caught at the native-method boundary and logged.
@@ -86,22 +86,22 @@ pub(crate) fn post_task(env: &mut Env, task: Task, delay_millis: i64) -> Result<
 
 /// `Looper.getMainLooper().isCurrentThread()`.
 fn is_main_thread(env: &mut Env) -> Result<bool, Error> {
-    let main_looper = {
-        let r = env.call_static_method(
+    let main_looper = env
+        .call_static_method_checked(
             jni_str!("android/os/Looper"),
             jni_str!("getMainLooper"),
             jni_sig!("()Landroid/os/Looper;"),
             &[],
-        );
-        check(env, r)?.l()?
-    };
-    let r = env.call_method(
-        &main_looper,
-        jni_str!("isCurrentThread"),
-        jni_sig!("()Z"),
-        &[],
-    );
-    Ok(check(env, r)?.z()?)
+        )?
+        .l()?;
+    Ok(env
+        .call_method_checked(
+            &main_looper,
+            jni_str!("isCurrentThread"),
+            jni_sig!("()Z"),
+            &[],
+        )?
+        .z()?)
 }
 
 /// Where [`run_on_main`]'s closure ended up.

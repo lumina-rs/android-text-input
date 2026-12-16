@@ -25,7 +25,7 @@ use crate::editor::Editor;
 use crate::types::{EditorConfig, EditorState, InputEvent, Rect};
 use crate::Error;
 
-use super::dex::{activity_of, check, java_vm, load_shim, TextInputView};
+use super::dex::{activity_of, java_vm, load_shim, JniEnvExt, TextInputView};
 use super::input_connection::{push_cursor_anchor, push_selection_update, restart_input};
 use super::main_thread::{post_task, run_on_main, Task};
 
@@ -212,12 +212,11 @@ fn begin_on_main(
 
     let view = {
         let class = TextInputView::lookup_class(env, &LoaderContext::None)?;
-        let r = env.new_object(
+        env.new_object_checked(
             &*class,
             jni_sig!("(Landroid/content/Context;)V"),
             &[JValue::Object(activity)],
-        );
-        check(env, r)?
+        )?
     };
 
     let editor = Editor::new(initial);
@@ -237,23 +236,17 @@ fn begin_on_main(
 
     let attach = (|| -> Result<(), Error> {
         let content = content_view(env, activity)?;
-        let params = {
-            let r = env.new_object(
-                jni_str!("android/view/ViewGroup$LayoutParams"),
-                jni_sig!("(II)V"),
-                &[JValue::Int(1), JValue::Int(1)],
-            );
-            check(env, r)?
-        };
-        {
-            let r = env.call_method(
-                &content,
-                jni_str!("addView"),
-                jni_sig!("(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V"),
-                &[JValue::Object(&view), JValue::Object(&params)],
-            );
-            check(env, r)?;
-        }
+        let params = env.new_object_checked(
+            jni_str!("android/view/ViewGroup$LayoutParams"),
+            jni_sig!("(II)V"),
+            &[JValue::Int(1), JValue::Int(1)],
+        )?;
+        env.call_method_checked(
+            &content,
+            jni_str!("addView"),
+            jni_sig!("(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V"),
+            &[JValue::Object(&view), JValue::Object(&params)],
+        )?;
         trace!("TextInputView attached to content view");
         request_focus(env, &view)?;
         show_soft_input(env, activity, &view, 1)
@@ -282,45 +275,37 @@ fn end_on_main(env: &mut Env, view: &JObject) -> Result<(), Error> {
 
     let activity = activity_of_view(env, view)?;
 
-    let window_token = {
-        let r = env.call_method(
+    let window_token = env
+        .call_method_checked(
             view,
             jni_str!("getWindowToken"),
             jni_sig!("()Landroid/os/IBinder;"),
             &[],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
     if window_token.is_null() {
         trace!("hideSoftInputFromWindow skipped: view has no window token");
     } else {
         let imm = input_method_manager(env, &activity)?;
-        let hidden = {
-            let r = env.call_method(
+        let hidden = env
+            .call_method_checked(
                 &imm,
                 jni_str!("hideSoftInputFromWindow"),
                 jni_sig!("(Landroid/os/IBinder;I)Z"),
                 &[JValue::Object(&window_token), JValue::Int(0)],
-            );
-            check(env, r)?.z()?
-        };
+            )?
+            .z()?;
         trace!("hideSoftInputFromWindow → {hidden}");
     }
 
-    {
-        let r = env.call_method(view, jni_str!("clearFocus"), jni_sig!("()V"), &[]);
-        check(env, r)?;
-    }
+    env.call_method_checked(view, jni_str!("clearFocus"), jni_sig!("()V"), &[])?;
     let content = content_view(env, &activity)?;
-    {
-        let r = env.call_method(
-            &content,
-            jni_str!("removeView"),
-            jni_sig!("(Landroid/view/View;)V"),
-            &[JValue::Object(view)],
-        );
-        check(env, r)?;
-    }
+    env.call_method_checked(
+        &content,
+        jni_str!("removeView"),
+        jni_sig!("(Landroid/view/View;)V"),
+        &[JValue::Object(view)],
+    )?;
     trace!("TextInputView detached");
     Ok(())
 }
@@ -330,15 +315,14 @@ pub(crate) fn activity_of_view<'l>(
     env: &mut Env<'l>,
     view: &JObject,
 ) -> Result<JObject<'l>, Error> {
-    let context = {
-        let r = env.call_method(
+    let context = env
+        .call_method_checked(
             view,
             jni_str!("getContext"),
             jni_sig!("()Landroid/content/Context;"),
             &[],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
     if context.is_null() {
         return Err(Error::Jni("view has no context".into()));
     }
@@ -347,15 +331,14 @@ pub(crate) fn activity_of_view<'l>(
 
 /// `activity.findViewById(android.R.id.content)`.
 fn content_view<'l>(env: &mut Env<'l>, activity: &JObject) -> Result<JObject<'l>, Error> {
-    let content = {
-        let r = env.call_method(
+    let content = env
+        .call_method_checked(
             activity,
             jni_str!("findViewById"),
             jni_sig!("(I)Landroid/view/View;"),
             &[JValue::Int(ANDROID_R_ID_CONTENT)],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
     if content.is_null() {
         return Err(Error::Jni(
             "activity has no android.R.id.content view to attach to".into(),
@@ -370,15 +353,14 @@ pub(crate) fn input_method_manager<'l>(
     activity: &JObject,
 ) -> Result<JObject<'l>, Error> {
     let service_name = env.new_string("input_method")?;
-    let imm = {
-        let r = env.call_method(
+    let imm = env
+        .call_method_checked(
             activity,
             jni_str!("getSystemService"),
             jni_sig!("(Ljava/lang/String;)Ljava/lang/Object;"),
             &[JValue::Object(&service_name)],
-        );
-        check(env, r)?.l()?
-    };
+        )?
+        .l()?;
     if imm.is_null() {
         return Err(Error::Jni("InputMethodManager service unavailable".into()));
     }
@@ -386,10 +368,9 @@ pub(crate) fn input_method_manager<'l>(
 }
 
 fn request_focus(env: &mut Env, view: &JObject) -> Result<(), Error> {
-    let focused = {
-        let r = env.call_method(view, jni_str!("requestFocus"), jni_sig!("()Z"), &[]);
-        check(env, r)?.z()?
-    };
+    let focused = env
+        .call_method_checked(view, jni_str!("requestFocus"), jni_sig!("()Z"), &[])?
+        .z()?;
     trace!("requestFocus → {focused}");
     if !focused {
         warn!("TextInputView did not take focus; keyboard may not appear");
@@ -407,15 +388,14 @@ fn show_soft_input(
     attempt: u32,
 ) -> Result<(), Error> {
     let imm = input_method_manager(env, activity)?;
-    let shown = {
-        let r = env.call_method(
+    let shown = env
+        .call_method_checked(
             &imm,
             jni_str!("showSoftInput"),
             jni_sig!("(Landroid/view/View;I)Z"),
             &[JValue::Object(view), JValue::Int(0)],
-        );
-        check(env, r)?.z()?
-    };
+        )?
+        .z()?;
     trace!("showSoftInput → {shown} (attempt {attempt}/{SHOW_RETRIES})");
     if shown {
         return Ok(());
