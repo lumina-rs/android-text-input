@@ -19,10 +19,7 @@ fn state(text: &str, selection: Range<usize>) -> EditorState {
 
 /// Runs `ops` against an editor over `initial`, asserts the mirror property,
 /// and returns `(final_state, events)`.
-fn check(
-    initial: EditorState,
-    ops: impl FnOnce(&mut Editor),
-) -> (EditorState, Vec<InputEvent>) {
+fn check(initial: EditorState, ops: impl FnOnce(&mut Editor)) -> (EditorState, Vec<InputEvent>) {
     let mut editor = Editor::new(initial.clone());
     ops(&mut editor);
     let events = editor.drain_events();
@@ -409,7 +406,10 @@ fn selection_report_utf16() {
 #[test]
 fn caps_mode_characters_always_when_requested() {
     let editor = Editor::new(state("abc", 3..3));
-    assert_eq!(editor.cursor_caps_mode(CAP_MODE_CHARACTERS), CAP_MODE_CHARACTERS);
+    assert_eq!(
+        editor.cursor_caps_mode(CAP_MODE_CHARACTERS),
+        CAP_MODE_CHARACTERS
+    );
 }
 
 #[test]
@@ -464,9 +464,27 @@ fn key_events_mapped() {
         e.send_key_event(KEYCODE_DEL, ACTION_UP);
         e.send_key_event(1234, ACTION_DOWN);
     });
-    assert_eq!(events[0], InputEvent::KeyEvent { key: Key::Backspace, pressed: true });
-    assert_eq!(events[1], InputEvent::KeyEvent { key: Key::Backspace, pressed: false });
-    assert_eq!(events[2], InputEvent::KeyEvent { key: Key::Other(1234), pressed: true });
+    assert_eq!(
+        events[0],
+        InputEvent::KeyEvent {
+            key: Key::Backspace,
+            pressed: true
+        }
+    );
+    assert_eq!(
+        events[1],
+        InputEvent::KeyEvent {
+            key: Key::Backspace,
+            pressed: false
+        }
+    );
+    assert_eq!(
+        events[2],
+        InputEvent::KeyEvent {
+            key: Key::Other(1234),
+            pressed: true
+        }
+    );
 }
 
 // --- batch edits ------------------------------------------------------------------
@@ -547,4 +565,43 @@ fn set_state_replaces_without_events() {
     editor.set_state(state("hello", 5..5));
     assert_eq!(editor.state().text, "hello");
     assert!(editor.drain_events().is_empty());
+}
+
+#[test]
+fn extreme_query_lengths_saturate_without_overflow() {
+    let editor = Editor::new(state("hello 😀 world", 6..10));
+    assert_eq!(editor.text_before_cursor(i32::MAX), "hello ");
+    assert_eq!(editor.text_after_cursor(i32::MAX), " world");
+    assert_eq!(editor.text_before_cursor(i32::MIN), "");
+    assert_eq!(editor.text_after_cursor(i32::MIN), "");
+    assert_eq!(
+        editor.surrounding_text(i32::MAX, i32::MAX),
+        ("hello 😀 world".to_owned(), 6, 8, 0)
+    );
+    assert_eq!(
+        editor.surrounding_text(i32::MIN, i32::MIN),
+        ("😀".to_owned(), 0, 2, 6)
+    );
+}
+
+#[test]
+fn editor_config_builders_and_public_types() {
+    use crate::{ContentType, EditorConfig, Error, ImeAction, Rect};
+
+    let cfg = EditorConfig::new()
+        .content_type(ContentType::Email)
+        .action(ImeAction::Next)
+        .autocorrect(false)
+        .multiline(true);
+    assert_eq!(cfg.content_type, ContentType::Email);
+    assert_eq!(cfg.action, ImeAction::Next);
+    assert!(!cfg.autocorrect);
+    assert!(cfg.multiline);
+
+    let rect = Rect::new(1.0, 2.0, 3.0, 4.0);
+    assert_eq!(rect.left, 1.0);
+    assert_eq!(rect.bottom, 4.0);
+
+    assert_eq!(Error::SessionActive, Error::SessionActive);
+    assert_ne!(Error::SessionActive, Error::Jni("x".into()));
 }

@@ -17,15 +17,15 @@ use std::sync::Arc;
 
 use jni::objects::{JClass, JObject, JString, JValue};
 use jni::sys::jint;
-use jni::{jni_sig, jni_str, Env};
+use jni::{Env, jni_sig, jni_str};
 use log::{error, trace};
 
-use crate::types::{ContentType, EditorConfig, ImeAction};
 use crate::Error;
+use crate::types::{ContentType, EditorConfig, ImeAction};
 
 use super::dex::{EditorInfo, JniEnvExt};
 use super::session::{
-    active_session, activity_of_view, input_method_manager, lock_editor, ActiveSession,
+    ActiveSession, active_session, activity_of_view, input_method_manager, lock_editor,
 };
 
 // EditorInfo.inputType (stable API constants).
@@ -369,6 +369,7 @@ pub(crate) fn push_cursor_anchor(env: &mut Env, session: &Arc<ActiveSession>) {
             )?;
             let mut origin = [0i32; 2];
             location.get_region(env, 0, &mut origin)?;
+            let [origin_x, origin_y] = origin;
             let matrix =
                 env.new_object_checked(jni_str!("android/graphics/Matrix"), jni_sig!("()V"), &[])?;
             env.call_method_checked(
@@ -376,8 +377,8 @@ pub(crate) fn push_cursor_anchor(env: &mut Env, session: &Arc<ActiveSession>) {
                 jni_str!("setTranslate"),
                 jni_sig!("(FF)V"),
                 &[
-                    JValue::Float(origin[0] as f32),
-                    JValue::Float(origin[1] as f32),
+                    JValue::Float(origin_x as f32),
+                    JValue::Float(origin_y as f32),
                 ],
             )?;
             env.call_method_checked(

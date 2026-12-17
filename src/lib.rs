@@ -17,8 +17,6 @@
 //!
 //! [`android-activity`]: https://crates.io/crates/android-activity
 
-#![warn(missing_docs)]
-
 // `editor` and `utf16` are consumed only by the Android bridge, so off Android they
 // are reachable from the host tests alone. CI lints the android target with
 // `-D warnings`, which is where genuinely dead code in them is caught.
@@ -36,4 +34,4 @@ pub use types::{ContentType, EditorConfig, EditorState, ImeAction, InputEvent, K
 mod android;
 
 #[cfg(target_os = "android")]
-pub use android::{self_test, TextInputSession};
+pub use android::{TextInputSession, self_test};

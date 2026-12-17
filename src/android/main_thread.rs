@@ -13,16 +13,16 @@
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::{mpsc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, mpsc};
 
 use jni::objects::JClass;
 use jni::sys::jlong;
-use jni::{jni_sig, jni_str, Env};
+use jni::{Env, jni_sig, jni_str};
 use log::{error, trace};
 
 use crate::Error;
 
-use super::dex::{check, ensure_shim_loaded, java_vm, JniEnvExt, TextInputHelper};
+use super::dex::{JniEnvExt, TextInputHelper, check, ensure_shim_loaded, java_vm};
 
 /// A closure posted to the main thread. Receives an env attached to the main
 /// thread. A panic is caught at the native-method boundary and logged.

@@ -1,10 +1,11 @@
 [package]
 name = "android-text-input"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 rust-version = "1.85"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/lumina-rs/android-text-input"
+readme = "README.md"
 description = "Soft-keyboard text input for self-rendered Android apps: the editor side of the input-method framework, exposed as an event-shaped Rust API."
 keywords = ["android", "ime", "keyboard", "text-input", "soft-keyboard"]
 categories = ["os", "api-bindings"]
@@ -14,19 +15,25 @@ exclude = [
     ".claude/",
     ".github/",
     "AGENTS.md",
+    "clippy.toml",
     "docs/",
     "harness/",
 ]
 
-[dependencies]
-log = "0.4"
+[package.metadata.docs.rs]
+# docs.rs images do not ship an Android SDK (javac + d8), so build the host
+# surface cleanly there; Android-only types are documented in the crate README.
+default-target = "x86_64-unknown-linux-gnu"
 
 # android-activity supplies the Activity (`AndroidApp`); the app, not this
 # crate, picks its NativeActivity or GameActivity backend feature. 0.6.1 is the
 # first release on jni 0.22, which `JavaVM::singleton()` needs shared with us.
+# Non-Android targets (host tests, cross-platform state machines) have zero
+# dependencies.
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = "0.6.1"
-jni = "0.22.4"
+jni = "0.22.5"
+log = "0.4"
 
 [workspace]
 members = ["."]
@@ -38,3 +45,14 @@ exclude = ["harness"]
 # The one `unsafe` call (turning android-activity's raw Activity reference into
 # a JNI object) carries a local `#[allow]`; everything else is safe code.
 unsafe_code = "deny"
+missing_docs = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+indexing_slicing = "deny"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+cast_possible_wrap = "warn"

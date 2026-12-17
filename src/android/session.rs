@@ -11,6 +11,7 @@
 //! is always re-derived from `view.getContext()`, never cached, so an activity
 //! recreation can't leave us holding a dead handle.
 
+use std::fmt;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -18,16 +19,16 @@ use android_activity::AndroidApp;
 use jni::objects::{JClass, JObject, JValue};
 use jni::refs::{Global, LoaderContext, Reference as _};
 use jni::sys::jint;
-use jni::{jni_sig, jni_str, Env};
+use jni::{Env, jni_sig, jni_str};
 use log::{error, trace, warn};
 
+use crate::Error;
 use crate::editor::Editor;
 use crate::types::{EditorConfig, EditorState, InputEvent, Rect};
-use crate::Error;
 
-use super::dex::{activity_of, java_vm, load_shim, JniEnvExt, TextInputView};
+use super::dex::{JniEnvExt, TextInputView, activity_of, java_vm, load_shim};
 use super::input_connection::{push_cursor_anchor, push_selection_update, restart_input};
-use super::main_thread::{post_task, run_on_main, Task};
+use super::main_thread::{Task, post_task, run_on_main};
 
 /// `android.R.id.content` — stable public API since API 1.
 const ANDROID_R_ID_CONTENT: jint = 0x0102_0002;
@@ -140,6 +141,7 @@ impl TextInputSession {
     }
 
     /// A snapshot of the editor state the IME currently sees.
+    #[must_use]
     pub fn state(&self) -> EditorState {
         lock_editor(&self.shared).state().clone()
     }
@@ -209,6 +211,16 @@ impl TextInputSession {
             .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(callback));
     }
 
+    /// Removes any wake callback previously registered with
+    /// [`set_on_event`](Self::set_on_event).
+    pub fn clear_on_event(&self) {
+        *self
+            .shared
+            .on_event
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// Hides the keyboard, releases focus, and detaches the view.
     pub fn end(mut self) {
         self.end_inner();
@@ -225,6 +237,15 @@ impl TextInputSession {
             // Session teardown is best-effort by contract; degrade to a log.
             error!("ending text-input session failed: {e}");
         }
+    }
+}
+
+impl fmt::Debug for TextInputSession {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TextInputSession")
+            .field("ended", &self.ended)
+            .field("config", &self.shared.config)
+            .finish_non_exhaustive()
     }
 }
 
@@ -270,6 +291,7 @@ fn begin_on_main(
     *active = Some(session.clone());
     drop(active);
 
+    let mut attached_content = None;
     let attach = (|| -> Result<(), Error> {
         let content = content_view(env, activity)?;
         let params = env.new_object_checked(
@@ -283,12 +305,21 @@ fn begin_on_main(
             jni_sig!("(Landroid/view/View;Landroid/view/ViewGroup$LayoutParams;)V"),
             &[JValue::Object(&view), JValue::Object(&params)],
         )?;
+        attached_content = Some(content);
         trace!("TextInputView attached to content view");
         request_focus(env, &view)?;
         show_soft_input(env, activity, &view, 1)
     })();
     if let Err(e) = attach {
         *active_slot() = None;
+        if let Some(content) = attached_content {
+            let _ = env.call_method_checked(
+                &content,
+                jni_str!("removeView"),
+                jni_sig!("(Landroid/view/View;)V"),
+                &[JValue::Object(&view)],
+            );
+        }
         return Err(e);
     }
 

@@ -27,7 +27,9 @@ fn main() {
     let javac = jdk_tool(java_home.as_deref(), "javac");
     let java = jdk_tool(java_home.as_deref(), "java");
 
-    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    let out_dir = PathBuf::from(
+        env::var("OUT_DIR").unwrap_or_else(|e| fail(&format!("OUT_DIR is not set: {e}"))),
+    );
     let classes_dir = out_dir.join("classes");
     let dex_dir = out_dir.join("dex");
     for dir in [&classes_dir, &dex_dir] {

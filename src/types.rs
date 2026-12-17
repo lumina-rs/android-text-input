@@ -48,7 +48,11 @@ impl EditorState {
     /// push corrected state via `set_state` if the consumer edits text itself.
     pub fn apply(&mut self, event: &InputEvent) {
         match event {
-            InputEvent::Compose { region, text, cursor } => {
+            InputEvent::Compose {
+                region,
+                text,
+                cursor,
+            } => {
                 let region = self.clamped(region);
                 self.text.replace_range(region.clone(), text);
                 self.compose_region = if text.is_empty() {
@@ -59,7 +63,11 @@ impl EditorState {
                 let cursor = floor_char_boundary(&self.text, *cursor);
                 self.selection = cursor..cursor;
             }
-            InputEvent::Commit { region, text, cursor } => {
+            InputEvent::Commit {
+                region,
+                text,
+                cursor,
+            } => {
                 let region = self.clamped(region);
                 self.text.replace_range(region, text);
                 self.compose_region = None;
@@ -110,10 +118,9 @@ impl EditorState {
 }
 
 /// A caret rectangle in window coordinates (the same pixel space the app
-/// renders its surface in). Passed to
-/// [`set_cursor_rect`](crate::TextInputSession::set_cursor_rect) so IMEs can
-/// position candidate/popup windows at the caret instead of the screen edge —
-/// load-bearing for CJK input.
+/// renders its surface in). Passed to `TextInputSession::set_cursor_rect` so
+/// IMEs can position candidate/popup windows at the caret instead of the
+/// screen edge — load-bearing for CJK input.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Rect {
     /// Left edge (also used as the insertion-marker x position).
@@ -126,8 +133,27 @@ pub struct Rect {
     pub bottom: f32,
 }
 
+impl Rect {
+    /// Constructs a caret rectangle from its window-space edges.
+    #[must_use]
+    pub const fn new(left: f32, top: f32, right: f32, bottom: f32) -> Self {
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+}
+
 /// How the keyboard should be configured for a session.
+///
+/// Construct via [`EditorConfig::new`] or [`Default::default`] and chain
+/// builder methods (or mutate the public fields directly). Marked
+/// `#[non_exhaustive]` so future `EditorInfo` options can be added in minor
+/// patches without breaking callers.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct EditorConfig {
     /// What kind of content the field holds (keyboard layout, learning policy).
     pub content_type: ContentType,
@@ -138,6 +164,45 @@ pub struct EditorConfig {
     pub autocorrect: bool,
     /// Whether Enter inserts a newline instead of performing `action`.
     pub multiline: bool,
+}
+
+impl EditorConfig {
+    /// Creates a default configuration ([`ContentType::Text`],
+    /// [`ImeAction::Done`], autocorrect enabled, single-line).
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the field's [`ContentType`].
+    #[must_use]
+    pub fn content_type(mut self, content_type: ContentType) -> Self {
+        self.content_type = content_type;
+        self
+    }
+
+    /// Sets the [`ImeAction`] advertised on the keyboard's action key.
+    #[must_use]
+    pub fn action(mut self, action: ImeAction) -> Self {
+        self.action = action;
+        self
+    }
+
+    /// Sets whether autocorrect and suggestions are enabled.
+    ///
+    /// Ignored (forced off) when `content_type` is [`ContentType::Password`].
+    #[must_use]
+    pub fn autocorrect(mut self, autocorrect: bool) -> Self {
+        self.autocorrect = autocorrect;
+        self
+    }
+
+    /// Sets whether Enter inserts a newline instead of performing `action`.
+    #[must_use]
+    pub fn multiline(mut self, multiline: bool) -> Self {
+        self.multiline = multiline;
+        self
+    }
 }
 
 impl Default for EditorConfig {

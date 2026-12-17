@@ -43,6 +43,26 @@ const IME_ACTION_NEXT: i32 = 5;
 const IME_ACTION_DONE: i32 = 6;
 const IME_ACTION_PREVIOUS: i32 = 7;
 
+/// Saturating conversion from `usize` to JNI `i32` (`jint`).
+fn usize_to_i32(n: usize) -> i32 {
+    i32::try_from(n).unwrap_or(i32::MAX)
+}
+
+/// Saturating conversion from `usize` to `i64` for cursor arithmetic.
+fn usize_to_i64(n: usize) -> i64 {
+    i64::try_from(n).unwrap_or(i64::MAX)
+}
+
+/// Clamping conversion from JNI `i32` (`jint`) to `usize`; negative values clamp to 0.
+fn i32_to_usize(n: i32) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
+
+/// Clamping conversion from `i64` to `usize`; negative values clamp to 0.
+fn i64_to_usize(n: i64) -> usize {
+    usize::try_from(n).unwrap_or(0)
+}
+
 /// The state machine behind one text-input session.
 pub(crate) struct Editor {
     state: EditorState,
@@ -91,12 +111,12 @@ impl Editor {
     /// as `InputMethodManager.updateSelection` wants them.
     pub fn selection_report(&self) -> (i32, i32, i32, i32) {
         let text = &self.state.text;
-        let sel_start = utf16_for_byte(text, self.state.selection.start) as i32;
-        let sel_end = utf16_for_byte(text, self.state.selection.end) as i32;
+        let sel_start = usize_to_i32(utf16_for_byte(text, self.state.selection.start));
+        let sel_end = usize_to_i32(utf16_for_byte(text, self.state.selection.end));
         let (cand_start, cand_end) = match &self.state.compose_region {
             Some(r) => (
-                utf16_for_byte(text, r.start) as i32,
-                utf16_for_byte(text, r.end) as i32,
+                usize_to_i32(utf16_for_byte(text, r.start)),
+                usize_to_i32(utf16_for_byte(text, r.end)),
             ),
             None => (-1, -1),
         };
@@ -106,11 +126,12 @@ impl Editor {
     /// `(composeStart in UTF-16 units, composing text)` for
     /// `CursorAnchorInfo.Builder.setComposingText`, if composing.
     pub fn compose_info(&self) -> Option<(i32, String)> {
-        self.state.compose_region.as_ref().map(|r| {
-            (
-                utf16_for_byte(&self.state.text, r.start) as i32,
-                self.state.text[r.clone()].to_owned(),
-            )
+        self.state.compose_region.as_ref().and_then(|r| {
+            let slice = self.state.text.get(r.clone())?;
+            Some((
+                usize_to_i32(utf16_for_byte(&self.state.text, r.start)),
+                slice.to_owned(),
+            ))
         })
     }
 
@@ -125,7 +146,7 @@ impl Editor {
     // --- batch edits ------------------------------------------------------
 
     pub fn begin_batch_edit(&mut self) -> bool {
-        self.batch_depth += 1;
+        self.batch_depth = self.batch_depth.saturating_add(1);
         true
     }
 
@@ -162,17 +183,20 @@ impl Editor {
     /// `newCursorPosition` (UTF-16 units: > 0 counts from the end of the
     /// inserted text minus one, <= 0 from its start; clamped to the text).
     fn splice(&mut self, region: Range<usize>, insert: &str, new_cursor_position: i32) -> usize {
-        let insert_start_u16 = utf16_for_byte(&self.state.text, region.start) as i64;
-        let insert_len_u16 = utf16_len(insert) as i64;
+        let insert_start_u16 = usize_to_i64(utf16_for_byte(&self.state.text, region.start));
+        let insert_len_u16 = usize_to_i64(utf16_len(insert));
         self.state.text.replace_range(region, insert);
-        let total_u16 = utf16_len(&self.state.text) as i64;
+        let total_u16 = usize_to_i64(utf16_len(&self.state.text));
         let cursor_u16 = if new_cursor_position > 0 {
-            insert_start_u16 + insert_len_u16 + i64::from(new_cursor_position) - 1
+            insert_start_u16
+                .saturating_add(insert_len_u16)
+                .saturating_add(i64::from(new_cursor_position))
+                .saturating_sub(1)
         } else {
-            insert_start_u16 + i64::from(new_cursor_position)
+            insert_start_u16.saturating_add(i64::from(new_cursor_position))
         }
         .clamp(0, total_u16);
-        byte_for_utf16(&self.state.text, cursor_u16 as usize)
+        byte_for_utf16(&self.state.text, i64_to_usize(cursor_u16))
     }
 
     pub fn commit_text(&mut self, text: &str, new_cursor_position: i32) -> bool {
@@ -207,8 +231,8 @@ impl Editor {
 
     pub fn set_composing_region(&mut self, start_u16: i32, end_u16: i32) -> bool {
         let text = &self.state.text;
-        let a = byte_for_utf16(text, start_u16.max(0) as usize);
-        let b = byte_for_utf16(text, end_u16.max(0) as usize);
+        let a = byte_for_utf16(text, i32_to_usize(start_u16));
+        let b = byte_for_utf16(text, i32_to_usize(end_u16));
         let region = a.min(b)..a.max(b);
         let region = (!region.is_empty()).then_some(region);
         if region != self.state.compose_region {
@@ -244,13 +268,22 @@ impl Editor {
             let mut pos = from;
             while remaining > 0 {
                 let c = if forward {
-                    text[pos..].chars().next()
+                    text.get(pos..).and_then(|s| s.chars().next())
                 } else {
-                    text[..pos].chars().next_back()
+                    text.get(..pos).and_then(|s| s.chars().next_back())
                 };
                 let Some(c) = c else { break };
-                pos = if forward { pos + c.len_utf8() } else { pos - c.len_utf8() };
-                remaining -= if utf16_units { c.len_utf16() as i32 } else { 1 };
+                pos = if forward {
+                    pos.saturating_add(c.len_utf8())
+                } else {
+                    pos.saturating_sub(c.len_utf8())
+                };
+                let step = if utf16_units {
+                    usize_to_i32(c.len_utf16())
+                } else {
+                    1
+                };
+                remaining = remaining.saturating_sub(step);
             }
             pos
         };
@@ -299,14 +332,14 @@ impl Editor {
     }
 
     pub fn set_selection(&mut self, start_u16: i32, end_u16: i32) -> bool {
-        let total = utf16_len(&self.state.text) as i32;
+        let total = usize_to_i32(utf16_len(&self.state.text));
         if start_u16 < 0 || end_u16 < 0 || start_u16 > total || end_u16 > total {
             // Out of bounds: ignore, per BaseInputConnection (the IME is
             // probably out of sync and about to be restarted anyway).
             return true;
         }
-        let a = byte_for_utf16(&self.state.text, start_u16 as usize);
-        let b = byte_for_utf16(&self.state.text, end_u16 as usize);
+        let a = byte_for_utf16(&self.state.text, i32_to_usize(start_u16));
+        let b = byte_for_utf16(&self.state.text, i32_to_usize(end_u16));
         let selection = a.min(b)..a.max(b);
         if selection != self.state.selection {
             self.state.selection = selection.clone();
@@ -320,22 +353,31 @@ impl Editor {
     pub fn text_before_cursor(&self, n_u16: i32) -> String {
         let text = &self.state.text;
         let end_u16 = utf16_for_byte(text, self.state.selection.start);
-        let start_u16 = end_u16.saturating_sub(n_u16.max(0) as usize);
-        text[byte_for_utf16(text, start_u16)..self.state.selection.start].to_owned()
+        let start_u16 = end_u16.saturating_sub(i32_to_usize(n_u16));
+        let start = byte_for_utf16(text, start_u16);
+        text.get(start..self.state.selection.start)
+            .unwrap_or_default()
+            .to_owned()
     }
 
     pub fn text_after_cursor(&self, n_u16: i32) -> String {
         let text = &self.state.text;
         let start_u16 = utf16_for_byte(text, self.state.selection.end);
-        let end_u16 = start_u16 + n_u16.max(0) as usize;
-        text[self.state.selection.end..byte_for_utf16(text, end_u16)].to_owned()
+        let end_u16 = start_u16.saturating_add(i32_to_usize(n_u16));
+        let end = byte_for_utf16(text, end_u16);
+        text.get(self.state.selection.end..end)
+            .unwrap_or_default()
+            .to_owned()
     }
 
     pub fn selected_text(&self) -> Option<String> {
         if self.state.selection.is_empty() {
             None
         } else {
-            Some(self.state.text[self.state.selection.clone()].to_owned())
+            self.state
+                .text
+                .get(self.state.selection.clone())
+                .map(str::to_owned)
         }
     }
 
@@ -347,17 +389,19 @@ impl Editor {
         let text = &self.state.text;
         let sel_start_u16 = utf16_for_byte(text, self.state.selection.start);
         let sel_end_u16 = utf16_for_byte(text, self.state.selection.end);
-        let window_start_u16 = sel_start_u16.saturating_sub(before_u16.max(0) as usize);
-        let window_end_u16 = sel_end_u16 + after_u16.max(0) as usize;
+        let window_start_u16 = sel_start_u16.saturating_sub(i32_to_usize(before_u16));
+        let window_end_u16 = sel_end_u16.saturating_add(i32_to_usize(after_u16));
         let window_start = byte_for_utf16(text, window_start_u16);
         let window_end = byte_for_utf16(text, window_end_u16);
         // Recompute after flooring so the reported offsets match the window.
         let window_start_u16 = utf16_for_byte(text, window_start);
         (
-            text[window_start..window_end].to_owned(),
-            (sel_start_u16 - window_start_u16) as i32,
-            (sel_end_u16 - window_start_u16) as i32,
-            window_start_u16 as i32,
+            text.get(window_start..window_end)
+                .unwrap_or_default()
+                .to_owned(),
+            usize_to_i32(sel_start_u16.saturating_sub(window_start_u16)),
+            usize_to_i32(sel_end_u16.saturating_sub(window_start_u16)),
+            usize_to_i32(window_start_u16),
         )
     }
 
@@ -366,7 +410,11 @@ impl Editor {
     /// Divergence from AOSP: START/END_PUNCTUATION membership uses a small
     /// common subset instead of full Unicode category tables.
     pub fn cursor_caps_mode(&self, req_modes: i32) -> i32 {
-        let text = &self.state.text[..self.state.selection.start];
+        let text = self
+            .state
+            .text
+            .get(..self.state.selection.start)
+            .unwrap_or_default();
         let mut mode = 0;
         if req_modes & CAP_MODE_CHARACTERS != 0 {
             mode |= CAP_MODE_CHARACTERS;
@@ -387,10 +435,10 @@ impl Editor {
 
         // Start of paragraph, with optional whitespace.
         let mut j = i;
-        while j > 0 && (chars[j - 1] == ' ' || chars[j - 1] == '\t') {
+        while j > 0 && matches!(chars.get(j - 1), Some(' ' | '\t')) {
             j -= 1;
         }
-        if j == 0 || chars[j - 1] == '\n' {
+        if j == 0 || matches!(chars.get(j - 1), Some('\n')) {
             return mode | CAP_MODE_WORDS;
         }
 
@@ -408,27 +456,30 @@ impl Editor {
         }
 
         // Back over allowed closing punctuation.
-        while j > 0 && is_end_punct(chars[j - 1]) {
+        while j > 0 && matches!(chars.get(j - 1), Some(&c) if is_end_punct(c)) {
             j -= 1;
         }
-        if j > 0 {
-            let c = chars[j - 1];
-            if c == '.' || c == '?' || c == '!' {
-                // A period after a word that contains another period is an
-                // abbreviation ("e.g.") — do not capitalize.
-                if c == '.' {
-                    for k in (0..j.saturating_sub(1)).rev() {
-                        let c = chars[k];
-                        if c == '.' {
-                            return mode;
-                        }
-                        if !c.is_alphabetic() {
-                            break;
-                        }
+        if let Some(&c) = j.checked_sub(1).and_then(|idx| chars.get(idx))
+            && matches!(c, '.' | '?' | '!')
+        {
+            // A period after a word that contains another period is an
+            // abbreviation ("e.g.") — do not capitalize.
+            if c == '.' {
+                for &prev in chars
+                    .get(..j.saturating_sub(1))
+                    .unwrap_or_default()
+                    .iter()
+                    .rev()
+                {
+                    if prev == '.' {
+                        return mode;
+                    }
+                    if !prev.is_alphabetic() {
+                        break;
                     }
                 }
-                return mode | CAP_MODE_SENTENCES;
             }
+            return mode | CAP_MODE_SENTENCES;
         }
         mode
     }

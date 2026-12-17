@@ -10,7 +10,7 @@ use std::fmt;
 /// Per the crate's code standards, nothing caller-triggerable panics: JNI and
 /// input-method-framework failures degrade into these variants (and a log line)
 /// instead of aborting.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum Error {
     /// A JNI operation failed. The payload is diagnostic detail.

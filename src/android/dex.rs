@@ -16,7 +16,7 @@ use jni::refs::{Global, LoaderContext};
 use jni::signature::{FieldSignature, MethodSignature};
 use jni::strings::JNIStr;
 use jni::sys::jlong;
-use jni::{jni_sig, jni_str, Env, JavaVM};
+use jni::{Env, JavaVM, jni_sig, jni_str};
 use log::trace;
 
 use crate::Error;
@@ -176,6 +176,9 @@ pub(crate) fn java_vm() -> Result<JavaVM, Error> {
 /// A global reference of our own to `app`'s `Activity`.
 pub(crate) fn activity_of(env: &Env, app: &AndroidApp) -> Result<Global<JObject<'static>>, Error> {
     let raw = app.activity_as_ptr() as jni::sys::jobject;
+    if raw.is_null() {
+        return Err(Error::Jni("AndroidApp activity pointer is null".into()));
+    }
     // SAFETY: android-activity documents `activity_as_ptr` as a JNI global
     // reference it owns and keeps valid while the `AndroidApp` lives. `app` is
     // borrowed for this whole call, and the `Cast` is dropped before it
@@ -436,8 +439,9 @@ fn native_echo<'local>(
     note: JString<'local>,
 ) -> Result<jlong, Error> {
     let note = note.try_to_string(env)?;
-    trace!("nativeEcho(value={value}, note={note:?}) → {}", value + 1);
-    Ok(value + 1)
+    let next = value.wrapping_add(1);
+    trace!("nativeEcho(value={value}, note={note:?}) → {next}");
+    Ok(next)
 }
 
 /// Proves the packaging pipeline end to end on the current device: loads the
