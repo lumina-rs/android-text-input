@@ -11,13 +11,12 @@ use std::sync::OnceLock;
 
 use android_activity::AndroidApp;
 use jni::descriptors::Desc;
-use jni::errors::LogErrorAndDefault;
 use jni::objects::{JByteArray, JClass, JClassLoader, JObject, JString, JValue, JValueOwned};
 use jni::refs::{Global, LoaderContext};
 use jni::signature::{FieldSignature, MethodSignature};
 use jni::strings::JNIStr;
 use jni::sys::jlong;
-use jni::{bind_java_type, jni_sig, jni_str, Env, JavaVM};
+use jni::{jni_sig, jni_str, Env, JavaVM};
 use log::trace;
 
 use crate::Error;
@@ -25,124 +24,144 @@ use crate::Error;
 /// Output of build.rs: `java/` compiled by javac and dexed by d8.
 static DEX_BYTES: &[u8] = include_bytes!(env!("ANDROID_TEXT_INPUT_DEX"));
 
-bind_java_type! {
-    pub(crate) EditorInfo => android.view.inputmethod.EditorInfo,
+// `jni 0.22`'s `bind_java_type!` expands to `AtomicBool::fetch_update`,
+// deprecated in Rust 1.100 in favor of `try_update`. Wrap the generated
+// bindings in a private module with `#[allow(deprecated)]` until `jni`
+// updates upstream so downstream Android CI stays warning-free under
+// `-D warnings`.
+#[allow(deprecated)]
+mod bindings {
+    use jni::bind_java_type;
+    use jni::errors::LogErrorAndDefault;
+
+    bind_java_type! {
+        pub(crate) EditorInfo => android.view.inputmethod.EditorInfo,
+    }
+
+    bind_java_type! {
+        pub(crate) TextInputHelper => dev.androidtextinput.TextInputHelper,
+        native_methods_export = false,
+        native_methods_error_policy = LogErrorAndDefault,
+        methods {
+            static fn post_task(token: jlong, delay_millis: jlong),
+            static fn round_trip(value: jlong, note: JString) -> JString,
+        },
+        native_methods {
+            static fn native_run_task {
+                sig = (token: jlong),
+                fn = super::super::main_thread::native_run_task,
+            },
+            static fn native_echo {
+                sig = (value: jlong, note: JString) -> jlong,
+                fn = super::native_echo,
+            },
+        },
+    }
+
+    bind_java_type! {
+        pub(crate) TextInputView => dev.androidtextinput.TextInputView,
+        type_map = { EditorInfo => android.view.inputmethod.EditorInfo },
+        native_methods_export = false,
+        native_methods_error_policy = LogErrorAndDefault,
+        native_methods {
+            static fn native_window_focus_changed {
+                sig = (has_window_focus: bool),
+                fn = super::super::session::native_window_focus_changed,
+            },
+            static fn native_on_create_input_connection {
+                sig = (out_attrs: EditorInfo),
+                fn = super::super::input_connection::native_on_create_input_connection,
+            },
+        },
+    }
+
+    bind_java_type! {
+        pub(crate) TextInputConnection => dev.androidtextinput.TextInputConnection,
+        native_methods_export = false,
+        native_methods_error_policy = LogErrorAndDefault,
+        native_methods {
+            static fn native_text_before_cursor {
+                sig = (n: jint) -> JString,
+                fn = super::super::input_connection::native_text_before_cursor,
+            },
+            static fn native_text_after_cursor {
+                sig = (n: jint) -> JString,
+                fn = super::super::input_connection::native_text_after_cursor,
+            },
+            static fn native_selected_text {
+                sig = () -> JString,
+                fn = super::super::input_connection::native_selected_text,
+            },
+            static fn native_surrounding_text {
+                sig = (before_length: jint, after_length: jint) -> JObject,
+                fn = super::super::input_connection::native_surrounding_text,
+            },
+            static fn native_cursor_caps_mode {
+                sig = (req_modes: jint) -> jint,
+                fn = super::super::input_connection::native_cursor_caps_mode,
+            },
+            static fn native_commit_text {
+                sig = (text: JString, new_cursor_position: jint) -> bool,
+                fn = super::super::input_connection::native_commit_text,
+            },
+            static fn native_set_composing_text {
+                sig = (text: JString, new_cursor_position: jint) -> bool,
+                fn = super::super::input_connection::native_set_composing_text,
+            },
+            static fn native_set_composing_region {
+                sig = (start: jint, end: jint) -> bool,
+                fn = super::super::input_connection::native_set_composing_region,
+            },
+            static fn native_finish_composing_text {
+                sig = () -> bool,
+                fn = super::super::input_connection::native_finish_composing_text,
+            },
+            static fn native_delete_surrounding_text {
+                sig = (before_length: jint, after_length: jint) -> bool,
+                fn = super::super::input_connection::native_delete_surrounding_text,
+            },
+            static fn native_delete_surrounding_text_in_code_points {
+                sig = (before_length: jint, after_length: jint) -> bool,
+                fn = super::super::input_connection::native_delete_surrounding_text_in_code_points,
+            },
+            static fn native_set_selection {
+                sig = (start: jint, end: jint) -> bool,
+                fn = super::super::input_connection::native_set_selection,
+            },
+            static fn native_perform_editor_action {
+                sig = (action_code: jint) -> bool,
+                fn = super::super::input_connection::native_perform_editor_action,
+            },
+            static fn native_send_key_event {
+                sig = (key_code: jint, action: jint) -> bool,
+                fn = super::super::input_connection::native_send_key_event,
+            },
+            static fn native_begin_batch_edit {
+                sig = () -> bool,
+                fn = super::super::input_connection::native_begin_batch_edit,
+            },
+            static fn native_end_batch_edit {
+                sig = () -> bool,
+                fn = super::super::input_connection::native_end_batch_edit,
+            },
+            static fn native_get_extracted_text {
+                sig = (token: jint, flags: jint) -> JObject,
+                fn = super::super::input_connection::native_get_extracted_text,
+            },
+            static fn native_request_cursor_updates {
+                sig = (cursor_update_mode: jint) -> bool,
+                fn = super::super::input_connection::native_request_cursor_updates,
+            },
+            static fn native_unhandled {
+                sig = (method: JString),
+                fn = super::super::input_connection::native_unhandled,
+            },
+        },
+    }
 }
 
-bind_java_type! {
-    pub(crate) TextInputHelper => dev.androidtextinput.TextInputHelper,
-    native_methods_export = false,
-    native_methods_error_policy = LogErrorAndDefault,
-    methods {
-        static fn post_task(token: jlong, delay_millis: jlong),
-        static fn round_trip(value: jlong, note: JString) -> JString,
-    },
-    native_methods {
-        static fn native_run_task { sig = (token: jlong), fn = super::main_thread::native_run_task },
-        static fn native_echo { sig = (value: jlong, note: JString) -> jlong, fn = native_echo },
-    },
-}
-
-bind_java_type! {
-    pub(crate) TextInputView => dev.androidtextinput.TextInputView,
-    type_map = { EditorInfo => android.view.inputmethod.EditorInfo },
-    native_methods_export = false,
-    native_methods_error_policy = LogErrorAndDefault,
-    native_methods {
-        static fn native_window_focus_changed {
-            sig = (has_window_focus: bool),
-            fn = super::session::native_window_focus_changed,
-        },
-        static fn native_on_create_input_connection {
-            sig = (out_attrs: EditorInfo),
-            fn = super::input_connection::native_on_create_input_connection,
-        },
-    },
-}
-
-bind_java_type! {
-    pub(crate) TextInputConnection => dev.androidtextinput.TextInputConnection,
-    native_methods_export = false,
-    native_methods_error_policy = LogErrorAndDefault,
-    native_methods {
-        static fn native_text_before_cursor {
-            sig = (n: jint) -> JString,
-            fn = super::input_connection::native_text_before_cursor,
-        },
-        static fn native_text_after_cursor {
-            sig = (n: jint) -> JString,
-            fn = super::input_connection::native_text_after_cursor,
-        },
-        static fn native_selected_text {
-            sig = () -> JString,
-            fn = super::input_connection::native_selected_text,
-        },
-        static fn native_surrounding_text {
-            sig = (before_length: jint, after_length: jint) -> JObject,
-            fn = super::input_connection::native_surrounding_text,
-        },
-        static fn native_cursor_caps_mode {
-            sig = (req_modes: jint) -> jint,
-            fn = super::input_connection::native_cursor_caps_mode,
-        },
-        static fn native_commit_text {
-            sig = (text: JString, new_cursor_position: jint) -> bool,
-            fn = super::input_connection::native_commit_text,
-        },
-        static fn native_set_composing_text {
-            sig = (text: JString, new_cursor_position: jint) -> bool,
-            fn = super::input_connection::native_set_composing_text,
-        },
-        static fn native_set_composing_region {
-            sig = (start: jint, end: jint) -> bool,
-            fn = super::input_connection::native_set_composing_region,
-        },
-        static fn native_finish_composing_text {
-            sig = () -> bool,
-            fn = super::input_connection::native_finish_composing_text,
-        },
-        static fn native_delete_surrounding_text {
-            sig = (before_length: jint, after_length: jint) -> bool,
-            fn = super::input_connection::native_delete_surrounding_text,
-        },
-        static fn native_delete_surrounding_text_in_code_points {
-            sig = (before_length: jint, after_length: jint) -> bool,
-            fn = super::input_connection::native_delete_surrounding_text_in_code_points,
-        },
-        static fn native_set_selection {
-            sig = (start: jint, end: jint) -> bool,
-            fn = super::input_connection::native_set_selection,
-        },
-        static fn native_perform_editor_action {
-            sig = (action_code: jint) -> bool,
-            fn = super::input_connection::native_perform_editor_action,
-        },
-        static fn native_send_key_event {
-            sig = (key_code: jint, action: jint) -> bool,
-            fn = super::input_connection::native_send_key_event,
-        },
-        static fn native_begin_batch_edit {
-            sig = () -> bool,
-            fn = super::input_connection::native_begin_batch_edit,
-        },
-        static fn native_end_batch_edit {
-            sig = () -> bool,
-            fn = super::input_connection::native_end_batch_edit,
-        },
-        static fn native_get_extracted_text {
-            sig = (token: jint, flags: jint) -> JObject,
-            fn = super::input_connection::native_get_extracted_text,
-        },
-        static fn native_request_cursor_updates {
-            sig = (cursor_update_mode: jint) -> bool,
-            fn = super::input_connection::native_request_cursor_updates,
-        },
-        static fn native_unhandled {
-            sig = (method: JString),
-            fn = super::input_connection::native_unhandled,
-        },
-    },
-}
+pub(crate) use bindings::{EditorInfo, TextInputHelper, TextInputView};
+use bindings::{TextInputConnectionAPI, TextInputHelperAPI, TextInputViewAPI};
 
 /// Set once the shim classes are loaded and their natives registered; the
 /// bindings cache the classes, so later lookups need no loader.
