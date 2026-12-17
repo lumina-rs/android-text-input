@@ -534,6 +534,7 @@ pub(crate) fn native_commit_text<'local>(
     let ok = lock_editor(&session).commit_text(&text, new_cursor_position);
     trace!("commitText({text:?}, {new_cursor_position}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -550,6 +551,7 @@ pub(crate) fn native_set_composing_text<'local>(
     let ok = lock_editor(&session).set_composing_text(&text, new_cursor_position);
     trace!("setComposingText({text:?}, {new_cursor_position}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -565,6 +567,7 @@ pub(crate) fn native_set_composing_region<'local>(
     let ok = lock_editor(&session).set_composing_region(start, end);
     trace!("setComposingRegion({start}, {end}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -578,6 +581,7 @@ pub(crate) fn native_finish_composing_text<'local>(
     let ok = lock_editor(&session).finish_composing_text();
     trace!("finishComposingText → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -593,6 +597,7 @@ pub(crate) fn native_delete_surrounding_text<'local>(
     let ok = lock_editor(&session).delete_surrounding_text(before, after);
     trace!("deleteSurroundingText({before}, {after}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -608,6 +613,7 @@ pub(crate) fn native_delete_surrounding_text_in_code_points<'local>(
     let ok = lock_editor(&session).delete_surrounding_text_in_code_points(before, after);
     trace!("deleteSurroundingTextInCodePoints({before}, {after}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -623,6 +629,7 @@ pub(crate) fn native_set_selection<'local>(
     let ok = lock_editor(&session).set_selection(start, end);
     trace!("setSelection({start}, {end}) → {ok}");
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -636,6 +643,7 @@ pub(crate) fn native_perform_editor_action<'local>(
     };
     let ok = lock_editor(&session).perform_editor_action(action_code);
     trace!("performEditorAction({action_code}) → {ok}");
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -650,6 +658,7 @@ pub(crate) fn native_send_key_event<'local>(
     };
     let ok = lock_editor(&session).send_key_event(key_code, action);
     trace!("sendKeyEvent(keyCode={key_code}, action={action}) → {ok}");
+    session.notify_if_pending();
     Ok(ok)
 }
 
@@ -676,6 +685,7 @@ pub(crate) fn native_end_batch_edit<'local>(
     trace!("endBatchEdit → {still_open}");
     // The closing bracket releases the suppressed selection report.
     push_selection_update(env, &session);
+    session.notify_if_pending();
     Ok(still_open)
 }
 

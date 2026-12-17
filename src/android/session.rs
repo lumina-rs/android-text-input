@@ -55,6 +55,28 @@ pub(crate) struct ActiveSession {
     /// `Some(token)` while the IME monitors extracted text
     /// (`getExtractedText` with GET_EXTRACTED_TEXT_MONITOR).
     pub extract_monitor: Mutex<Option<i32>>,
+    /// Optional wake callback fired on the Android main thread whenever the
+    /// IME finishes enqueuing one or more `InputEvent`s.
+    pub on_event: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
+
+impl ActiveSession {
+    /// Invokes the registered `on_event` callback if any completed events are
+    /// pending. Releases all internal locks before running the callback.
+    pub(crate) fn notify_if_pending(&self) {
+        let pending = lock_editor(self).has_pending_events();
+        if !pending {
+            return;
+        }
+        let cb = self
+            .on_event
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(cb) = cb {
+            cb();
+        }
+    }
 }
 
 /// The active session, if any. Read by the native callbacks; guarded by a
@@ -174,6 +196,19 @@ impl TextInputSession {
         }
     }
 
+    /// Registers a callback invoked whenever the IME enqueues new
+    /// [`InputEvent`]s (runs on the Android main thread after releasing
+    /// internal locks). Use this to wake a sleeping event loop (e.g.
+    /// `AndroidAppWaker::wake` or `winit::window::Window::request_redraw`) so
+    /// keystrokes are drained immediately instead of waiting for the next tick.
+    pub fn set_on_event(&self, callback: impl Fn() + Send + Sync + 'static) {
+        *self
+            .shared
+            .on_event
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(Arc::new(callback));
+    }
+
     /// Hides the keyboard, releases focus, and detaches the view.
     pub fn end(mut self) {
         self.end_inner();
@@ -228,6 +263,7 @@ fn begin_on_main(
         cursor_rect: Mutex::new(None),
         anchor_monitor: AtomicBool::new(false),
         extract_monitor: Mutex::new(None),
+        on_event: Mutex::new(None),
     });
     // Publish before attaching: attachment triggers onCreateInputConnection,
     // which reads the session.

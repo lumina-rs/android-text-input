@@ -78,6 +78,11 @@ impl Editor {
         std::mem::take(&mut self.pending)
     }
 
+    /// Whether any completed events are queued awaiting [`drain_events`](Self::drain_events).
+    pub fn has_pending_events(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     pub fn in_batch(&self) -> bool {
         self.batch_depth > 0
     }
