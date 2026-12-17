@@ -12,6 +12,7 @@ categories = ["os", "api-bindings"]
 # Keep internal config, CI, agent instructions, local docs, and the device test
 # harness out of the published crates.io tarball.
 exclude = [
+    ".cargo/",
     ".claude/",
     ".github/",
     "AGENTS.md",
@@ -32,7 +33,7 @@ default-target = "x86_64-unknown-linux-gnu"
 # dependencies.
 [target.'cfg(target_os = "android")'.dependencies]
 android-activity = "0.6.1"
-jni = "0.22.5"
+jni = "0.22.4"
 log = "0.4"
 
 [workspace]
