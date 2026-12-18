@@ -95,6 +95,10 @@ locks are released.
 For smoke-testing DEX loading and JNI round-trips on a real device, call
 `android_text_input::self_test(&app)`.
 
+## Contributing
+
+Bug reports and feature requests are welcome — open an [issue](https://github.com/lumina-rs/android-text-input/issues) or see [CONTRIBUTING.md](CONTRIBUTING.md).
+
 ## AI built, human stewarded
 
 This crate is written with AI, and stewarded by a person. Direction, scope,
