@@ -5,7 +5,9 @@ All notable changes to `android-text-input` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this crate adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.1.0] - Unreleased
+## [Unreleased]
+
+## [0.1.0] - 2026-12-17
 
 ### Added
 - `TextInputSession` managing a hidden focusable Android `View`, custom
