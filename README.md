@@ -40,6 +40,13 @@ requiring Gradle, Jetpack AARs, or `GameActivity`.
 
 ## Quickstart
 
+```toml
+[dependencies]
+android-text-input = "0.1"
+```
+
+*(On non-Android targets this adds zero transitive dependencies, so you can keep it unconditional to run host unit tests against `EditorState` and `InputEvent`, or gate it under `[target.'cfg(target_os = "android")'.dependencies]`.)*
+
 ```rust,ignore
 use android_activity::AndroidApp;
 use android_text_input::{
@@ -85,7 +92,28 @@ main looper automatically (running inline when already on the main thread).
 `set_on_event` callbacks run on the Android main thread after all internal
 locks are released.
 
+For smoke-testing DEX loading and JNI round-trips on a real device, call
+`android_text_input::self_test(&app)`.
+
+## AI built, human stewarded
+
+This crate is written with AI, and stewarded by a person. Direction, scope,
+review, and the decision to merge anything are human, and someone who can say
+why the code is there answers for it when it turns out to be wrong.
+
+That is said here rather than left to be inferred from the commit history.
+Judge it the way you would judge any dependency you are thinking of taking on:
+read the source, run the tests, point it at the thing you actually need to
+build. Where it falls short, [open an issue](https://github.com/lumina-rs/android-text-input/issues)
+and it gets fixed.
+
 ## License
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your
 option.
+
+### Contribution
+
+Unless you explicitly state otherwise, any contribution intentionally submitted
+for inclusion in the work by you, as defined in the Apache-2.0 license, shall be
+dual licensed as above, without any additional terms or conditions.
